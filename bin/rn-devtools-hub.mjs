@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { runInit } from "../src/cli/init.mjs";
 import { runStdioBridge } from "../src/cli/stdio.mjs";
 import { runFlowCommand } from "../src/cli/run-flow.mjs";
+import { runWaitCommand } from "../src/cli/wait.mjs";
 import { runFileCommand } from "../src/cli/files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -31,6 +32,15 @@ if (command === "--help" || command === "-h" || command === "help") {
       --dry-run                    Show what would change, write nothing
       --force                      Regenerate the glue file if it exists
       --port <number>              Hub port to write into the glue (default 8973)
+
+    npx rn-devtools-hub wait       Block until the app emits a matching event
+      --type <text>                Event type contains this (console, network...)
+      --contains <text>            Payload contains this ("[Batch] done")
+      --device <id|stableId>       Required when several apps are connected
+      --timeout <seconds>          Default 3600
+      --since <cursor>             Start after this cursor (default: now)
+      --fail-on-disconnect         Stop when the app goes away, with the reason
+                                   Exit: 0 match, 2 timeout, 3 disconnected
 
     npx rn-devtools-hub push <file> <dest> --app <appId>
                                    Copy a file into the app's data directory,
@@ -74,6 +84,15 @@ if (command === "mcp") {
     process.exit(0);
   } catch (error) {
     console.error(`rn-devtools-hub mcp: ${error?.message ?? error}`);
+    process.exit(1);
+  }
+}
+
+if (command === "wait") {
+  try {
+    process.exit(await runWaitCommand(rest));
+  } catch (error) {
+    console.error(`rn-devtools-hub wait: ${error?.message ?? error}`);
     process.exit(1);
   }
 }

@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { runInit } from "../src/cli/init.mjs";
 import { runStdioBridge } from "../src/cli/stdio.mjs";
 import { runFlowCommand } from "../src/cli/run-flow.mjs";
+import { runFileCommand } from "../src/cli/files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [command, ...rest] = process.argv.slice(2);
@@ -30,6 +31,15 @@ if (command === "--help" || command === "-h" || command === "help") {
       --dry-run                    Show what would change, write nothing
       --force                      Regenerate the glue file if it exists
       --port <number>              Hub port to write into the glue (default 8973)
+
+    npx rn-devtools-hub push <file> <dest> --app <appId>
+                                   Copy a file into the app's data directory,
+                                   md5 checked (Android debuggable builds,
+                                   iOS simulators). dest is relative to it.
+    npx rn-devtools-hub pull <path> <file> --app <appId> [--overwrite]
+                                   Copy a file out of the app's data directory
+      --target <sim:udid|adb:serial>  Needed when several devices are booted
+      --md5 <hex>                  Expected md5
 
   Options for the hub:
     --port <number>                Listen on this port, and fail if it is taken.
@@ -62,6 +72,15 @@ if (command === "mcp") {
     process.exit(0);
   } catch (error) {
     console.error(`rn-devtools-hub mcp: ${error?.message ?? error}`);
+    process.exit(1);
+  }
+}
+
+if (command === "push" || command === "pull") {
+  try {
+    process.exit(await runFileCommand(command, rest));
+  } catch (error) {
+    console.error(`rn-devtools-hub ${command}: ${error?.message ?? error}`);
     process.exit(1);
   }
 }

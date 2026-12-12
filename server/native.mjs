@@ -13,8 +13,9 @@
  * produce false mappings. list_targets is the source of truth.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { spawn, which } from "./runtime.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
@@ -946,6 +947,222 @@ export const uninstallApp = async ({ target, appId }) => {
 };
 
 // ====================================================================
+// Files in the app's sandbox: push_file / pull_file
+// ====================================================================
+
+/**
+ * A path inside the app's data directory: relative, no "..", and only
+ * characters no shell reinterprets. That last part matters because the two
+ * adb transports disagree: `adb shell` parses its arguments with the device
+ * shell (quotes are needed and honored), `adb exec-out` passes them to the
+ * command as they are (a quote arrives as part of the file name). A path
+ * that needs no quoting is read the same way by both.
+ */
+const APP_PATH = /^[\w.@+/-]+$/;
+
+export const requireAppPath = (raw, label = "dest") => {
+  const value = String(raw ?? "").replace(/^\.\//, "");
+  const parts = value.split("/");
+  if (!value || value.startsWith("/") || !APP_PATH.test(value) || parts.some((part) => part === "" || part === "." || part === "..")) {
+    throw new Error(`${label} must be a path relative to the app's data directory, made of letters, digits and . _ - @ + /, such as files/models/encoder.onnx (got "${raw}")`);
+  }
+  return value;
+};
+
+export const md5File = (path) => new Promise((resolveHash, reject) => {
+  const hash = createHash("md5");
+  createReadStream(path)
+    .on("data", (chunk) => hash.update(chunk))
+    .on("end", () => resolveHash(hash.digest("hex")))
+    .on("error", reject);
+});
+
+const requireMd5 = (raw) => {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const value = String(raw).trim().toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(value)) throw new Error(`md5 must be 32 hexadecimal characters (got "${raw}")`);
+  return value;
+};
+
+const localPath = (raw, projectRoot) => {
+  const value = String(raw ?? "");
+  if (!value) throw new Error("A local path is required");
+  return isAbsolute(value) ? value : resolve(projectRoot ?? process.cwd(), value);
+};
+
+/** 15 minutes, the ceiling for a transfer: a 140 MB model pack over USB 2
+ * takes about a minute, and a stalled cable should still end the call */
+const TRANSFER_TIMEOUT_MS = 15 * 60 * 1000;
+
+const md5Of = (text) => /^([0-9a-f]{32})\b/i.exec(String(text ?? "").trim())?.[1]?.toLowerCase() ?? null;
+
+/** run-as only works on debuggable builds, and its refusal is the first
+ * thing to check: pushing 140 MB to learn it afterwards is a minute lost */
+const androidDataDir = async (id, app) => {
+  const probe = await runCommand(["adb", "-s", id, "shell", "run-as", app, "pwd"], 10000);
+  const output = `${textOf(probe)} ${probe.error}`.trim();
+  if (!probe.ok || !output.startsWith("/") || /not debuggable|unknown package|run-as:/i.test(output)) {
+    throw new Error(
+      `run-as ${app} failed: ${output || "unknown error"}. The app's private files are only reachable on a debuggable build (a development build, not a store or release build), installed on this device.`
+    );
+  }
+  return output.split("\n")[0].trim();
+};
+
+const simulatorDataDir = async (id, app) => {
+  const container = await runCommand(appContainerArgv(id, app));
+  const path = textOf(container);
+  if (!container.ok || !path.startsWith("/")) {
+    throw new Error(`simctl get_app_container failed: ${container.error || "unknown error"}. Is ${app} installed on this simulator?`);
+  }
+  return path;
+};
+
+const insideContainer = (container, relative) => {
+  const full = resolve(container, relative);
+  if (!full.startsWith(container + sep)) throw new Error(`Path escapes the app container: ${relative}`);
+  return full;
+};
+
+const IOS_DEVICE_HINT =
+  "iOS devices are not a target here. On a device, use: xcrun devicectl device copy to --device <udid> " +
+  "--domain-type appDataContainer --domain-identifier <bundleId> --source <file> --destination <path>";
+
+/** Same targets as every native tool, with the way out for the one kind
+ * that is not one: a physical iPhone */
+const resolveFileTarget = async (target) => {
+  if (target && !/^(sim|adb):/.test(String(target))) {
+    throw new Error(`Invalid target "${target}": use "sim:<udid>" or "adb:<serial>" from list_targets. ${IOS_DEVICE_HINT}`);
+  }
+  return resolveTarget(target);
+};
+
+/**
+ * Copies a local file into the app's private data directory and proves it
+ * arrived whole.
+ *
+ * Android: adb push to /data/local/tmp, then `run-as <app> cp` into the
+ * app's directory (the app's uid can read the shell's temp file, the shell
+ * cannot write into the app's directory), then `run-as <app> md5sum`. iOS
+ * simulator: the app's data container is a host folder, so it is a copy.
+ */
+export const pushFile = async ({ target, appId, source, dest, md5, projectRoot }) => {
+  const { kind, id } = await resolveFileTarget(target);
+  requireTool(kind);
+  const app = requireAppId(appId);
+  const relative = requireAppPath(dest, "dest");
+  const file = localPath(source, projectRoot);
+  let stats;
+  try {
+    stats = statSync(file);
+  } catch {
+    throw new Error(`No such file: ${file}`);
+  }
+  if (!stats.isFile()) throw new Error(`Not a file: ${file} (push one file per call)`);
+  const expected = requireMd5(md5);
+  const localMd5 = await md5File(file);
+  if (expected && expected !== localMd5) {
+    throw new Error(`The source does not match the md5 given (${expected}), it is ${localMd5}: nothing was copied`);
+  }
+  const startedAt = Date.now();
+
+  if (kind === "sim") {
+    const container = await simulatorDataDir(id, app);
+    const full = insideContainer(container, relative);
+    mkdirSync(dirname(full), { recursive: true });
+    copyFileSync(file, full);
+    const actual = await md5File(full);
+    return {
+      ok: actual === localMd5,
+      ...(actual === localMd5 ? {} : { reason: "md5-mismatch" }),
+      target: `sim:${id}`, appId: app, source: file, dest: relative, path: full,
+      sizeBytes: stats.size, md5: { expected: localMd5, actual, verified: actual === localMd5 },
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const dataDir = await androidDataDir(id, app);
+  const temp = `/data/local/tmp/rn-devtools-${Date.now().toString(36)}-${basename(file).replace(/[^\w.-]/g, "_")}`;
+  try {
+    const pushed = await runCommand(["adb", "-s", id, "push", file, temp], TRANSFER_TIMEOUT_MS);
+    if (!pushed.ok) fail(pushed, "adb push");
+    const folder = relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : null;
+    if (folder) {
+      const made = await runCommand(["adb", "-s", id, "shell", "run-as", app, "mkdir", "-p", shellQuote(folder)], 10000);
+      if (!made.ok) fail(made, `run-as ${app} mkdir`);
+    }
+    const copied = await runCommand(["adb", "-s", id, "shell", "run-as", app, "cp", shellQuote(temp), shellQuote(relative)], TRANSFER_TIMEOUT_MS);
+    if (!copied.ok || /cp:|denied/i.test(`${textOf(copied)} ${copied.error}`)) fail(copied, `run-as ${app} cp`);
+    const summed = await runCommand(["adb", "-s", id, "shell", "run-as", app, "md5sum", shellQuote(relative)], 120000);
+    const actual = md5Of(textOf(summed));
+    return {
+      ok: actual === localMd5,
+      ...(actual === localMd5 ? {} : { reason: "md5-mismatch" }),
+      target: `adb:${id}`, appId: app, source: file, dest: relative, path: `${dataDir}/${relative}`,
+      sizeBytes: stats.size, md5: { expected: localMd5, actual, verified: actual === localMd5 },
+      durationMs: Date.now() - startedAt,
+    };
+  } finally {
+    await runCommand(["adb", "-s", id, "shell", "rm", "-f", shellQuote(temp)], 10000);
+  }
+};
+
+/**
+ * Copies a file out of the app's private data directory, the other half of
+ * a test that writes results on the device. The md5 is taken on the device
+ * BEFORE the transfer and compared with the local copy.
+ */
+export const pullFile = async ({ target, appId, source, dest, md5, overwrite = false, projectRoot }) => {
+  const { kind, id } = await resolveFileTarget(target);
+  requireTool(kind);
+  const app = requireAppId(appId);
+  const relative = requireAppPath(source, "source");
+  const file = localPath(dest, projectRoot);
+  if (existsSync(file) && overwrite !== true) {
+    throw new Error(`${file} already exists: pass overwrite:true to replace it`);
+  }
+  const expected = requireMd5(md5);
+  const startedAt = Date.now();
+  let remoteMd5;
+  let path;
+
+  if (kind === "sim") {
+    const container = await simulatorDataDir(id, app);
+    path = insideContainer(container, relative);
+    if (!existsSync(path)) throw new Error(`No such file in the app container: ${relative}`);
+    remoteMd5 = await md5File(path);
+    mkdirSync(dirname(file), { recursive: true });
+    copyFileSync(path, file);
+  } else {
+    const dataDir = await androidDataDir(id, app);
+    path = `${dataDir}/${relative}`;
+    const summed = await runCommand(["adb", "-s", id, "shell", "run-as", app, "md5sum", shellQuote(relative)], 120000);
+    remoteMd5 = md5Of(textOf(summed));
+    if (!remoteMd5) {
+      throw new Error(`Cannot read ${relative} in ${app}'s data directory: ${textOf(summed) || summed.error || "no such file"}`);
+    }
+    // exec-out, not shell: shell turns \n into \r\n on older devices and
+    // corrupts anything binary. exec-out does not parse quotes, so the path
+    // goes unquoted, which APP_PATH makes safe
+    const read = await runCommand(["adb", "-s", id, "exec-out", "run-as", app, "cat", relative], TRANSFER_TIMEOUT_MS);
+    if (!read.ok) fail(read, `run-as ${app} cat`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, read.bytes);
+  }
+
+  const actual = await md5File(file);
+  const verified = actual === remoteMd5 && (!expected || expected === actual);
+  return {
+    ok: verified,
+    ...(verified ? {} : { reason: expected && expected !== actual ? "md5-unexpected" : "md5-mismatch" }),
+    target: `${kind}:${id}`, appId: app, source: relative, path, dest: file,
+    sizeBytes: statSync(file).size,
+    md5: { device: remoteMd5, local: actual, ...(expected ? { expected } : {}), verified },
+    durationMs: Date.now() - startedAt,
+  };
+};
+
+// ====================================================================
 // Orientation
 // ====================================================================
 
@@ -1168,6 +1385,18 @@ export const NATIVE_TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
+    name: "push_file",
+    description: "Copies a local file into the app's private data directory and checks its md5 after the copy, in one call (100 MB is fine). dest is relative to that directory, e.g. files/models/encoder.onnx. Android needs a debuggable build (adb push, then run-as cp); iOS simulators copy into the app's data container.",
+    inputSchema: { type: "object", required: ["appId", "source", "dest"], properties: { ...targetProp, appId: { type: "string" }, source: { type: "string", description: "Local file, absolute or relative to the project root" }, dest: { type: "string", description: "Path relative to the app's data directory" }, md5: { type: "string", description: "Expected md5 of the source; nothing is copied when it does not match" } }, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  {
+    name: "pull_file",
+    description: "Copies a file out of the app's private data directory to this machine, with the md5 taken on the device and compared with the local copy. source is relative to the app's data directory.",
+    inputSchema: { type: "object", required: ["appId", "source", "dest"], properties: { ...targetProp, appId: { type: "string" }, source: { type: "string", description: "Path relative to the app's data directory" }, dest: { type: "string", description: "Local file, absolute or relative to the project root" }, md5: { type: "string" }, overwrite: { type: "boolean" } }, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
     name: "set_orientation",
     description: "Rotates the device. Android only: iOS simulators expose no scriptable rotation, and that limit is reported rather than faked.",
     inputSchema: { type: "object", required: ["orientation"], properties: { ...targetProp, orientation: { type: "string", enum: ["portrait", "landscape", "portrait-upside-down", "landscape-left"] } }, additionalProperties: false },
@@ -1227,6 +1456,8 @@ export const handleNativeTool = async (name, args, helpers) => {
     case "start_screen_recording": return startScreenRecording(args);
     case "stop_screen_recording": return stopScreenRecording(args);
     case "session_start": return sessionStart(args, helpers);
+    case "push_file": return pushFile({ ...args, projectRoot: helpers?.projectRoot });
+    case "pull_file": return pullFile({ ...args, projectRoot: helpers?.projectRoot });
     default: return undefined;
   }
 };

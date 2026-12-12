@@ -35,4 +35,4 @@ Key points to integrate the package into an app:
 
 ## Optional
 
-- [MCP server](https://rn-devtools-hub.github.io/rn-devtools-hub/integration.html#mcp): tools list_devices, get_recent_network, get_crashes, query_sqlite, run_action, list_actions, get_ui_tree, query_ui, ui_act, get_events_since, wait_for_event, plus the native adapter (list_targets, set_permission, launch_app, screenshot_native, tap_native, swipe_native, set_overlay, set_location, send_push, session_start...) at http://127.0.0.1:8973/mcp
+- [MCP server](https://rn-devtools-hub.github.io/rn-devtools-hub/integration.html#mcp): tools list_devices, get_recent_network, get_crashes, query_sqlite, run_action, list_actions, get_ui_tree, query_ui, ui_act, get_events_since, wait_for_event, plus the native adapter (list_targets, set_permission, launch_app, screenshot_native, tap_native, swipe_native, set_overlay, set_location, send_push, push_file, pull_file, repair_adb_routes, session_start...) at http://127.0.0.1:8973/mcp. Waits longer than two minutes: `npx rn-devtools-hub wait` (exit 0 match, 2 timeout, 3 app gone)

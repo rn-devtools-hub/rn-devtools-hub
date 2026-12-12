@@ -138,7 +138,7 @@ devtools.init({
   serverUrl: `ws://${host}:${port}`,
   appName: "my-app",
   deviceName: "device",     // ideally the real model (expo-device)
-  stableId: "a-stable-id",  // prevents ghost sessions on every reload
+  stableId: "a-stable-id",  // optional: the hub also recognizes a restart without it
 });
 
 // The dependency-free hooks:
@@ -429,6 +429,21 @@ for. For an HTTP MCP client, register the second hub on its own URL:
 claude mcp add rn-devtools-other --transport http http://127.0.0.1:8974/mcp
 ```
 
+If you skip that step, an app on a current SDK still finds its own hub: the
+hub it reaches on 8973 recognizes that it belongs to the other project (its
+`appName` or bundle id matches that project's package name, Expo name, slug
+or native id, and not its own) and sends it to the other hub's port. Over
+USB, that hub adds the symmetric route (`adb reverse tcp:8974 tcp:8974`)
+first. Setting the port explicitly is still the faster start, and
+`RN_DEVTOOLS_REDIRECT=off` keeps every app on the hub it reached.
+
+Never route one device port to another host port by hand (`adb reverse
+tcp:8973 tcp:8974`): device port 8973 is the first project's, and its app
+loses its hub in the middle of a run. `repair_adb_routes` and
+`session_start` read the existing routes first, leave a port routed to
+another live hub alone, name that hub's project, and warn when a foreign
+device port points at their own hub.
+
 When switching between two development builds on one target, call
 `session_start` with the destination `appId`, `appName`, and `serverUrl`.
 The `appName` filter prevents traffic from the previously connected app from
@@ -436,6 +451,25 @@ satisfying the readiness wait. On Android, the hub reads `expo.scheme` from
 the destination project's `app.json`, or derives Expo's `exp+slug` default.
 Pass `scheme` only when the project uses a dynamic config that cannot be read
 without executing it.
+
+### Long runs
+
+A benchmark that runs for an hour is awaited from a shell, not with thirty
+two-minute MCP calls:
+
+```bash
+npx rn-devtools-hub wait --type console --contains "[Batch] done" \
+  --timeout 3600 --fail-on-disconnect
+```
+
+It exits 0 with the event as JSON, 2 at the timeout (with the cursor to pass
+back as `--since`), and 3 when the app goes away, with the reason Android or
+the iOS simulator recorded. Without `--device` it follows the one connected
+app. Afterwards, `get_logs {since: 0, contains: "[Batch]"}` returns every
+line of the run, page by page, from memory and the session file. Test data
+goes into the app with `npx rn-devtools-hub push model.onnx
+files/models/model.onnx --app <appId>` (or the `push_file` tool), md5
+checked.
 
 On Android, `session_start` also restores `adb reverse` for Metro and the Hub.
 Use `repair_adb_routes` when USB reconnects in the middle of an existing

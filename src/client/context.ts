@@ -40,16 +40,15 @@ export interface RuntimeContext {
 const globalAny = (): Record<string, any> => globalThis as Record<string, any>;
 
 /**
- * PlatformConstants is the only place the native side publishes the React
- * Native version it was COMPILED with. Reachable through the TurboModule
- * proxy on the New Architecture, through the legacy bridge otherwise.
+ * A core native module's constants, through the TurboModule proxy on the
+ * New Architecture, through the legacy bridge otherwise.
  */
-const readPlatformConstants = (): Record<string, unknown> | null => {
+const readNativeConstants = (name: string): Record<string, unknown> | null => {
   const global = globalAny();
   try {
     const turbo = global.__turboModuleProxy;
     if (typeof turbo === "function") {
-      const module = turbo("PlatformConstants");
+      const module = turbo(name);
       if (module) {
         return typeof module.getConstants === "function"
           ? module.getConstants()
@@ -60,7 +59,7 @@ const readPlatformConstants = (): Record<string, unknown> | null => {
     // module absent on this runtime
   }
   try {
-    const legacy = global.nativeModuleProxy?.PlatformConstants;
+    const legacy = global.nativeModuleProxy?.[name];
     if (legacy) {
       return typeof legacy.getConstants === "function"
         ? legacy.getConstants()
@@ -71,6 +70,12 @@ const readPlatformConstants = (): Record<string, unknown> | null => {
   }
   return null;
 };
+
+/**
+ * PlatformConstants is the only place the native side publishes the React
+ * Native version it was COMPILED with.
+ */
+const readPlatformConstants = (): Record<string, unknown> | null => readNativeConstants("PlatformConstants");
 
 const stringify = (value: unknown): string | null => {
   if (typeof value === "string" && value.length > 0) return value;
@@ -175,6 +180,55 @@ export const collectRuntimeContext = (): RuntimeContext => {
     appOwnership: readAppOwnership(),
     isTesting: typeof constants?.isTesting === "boolean" ? constants.isTesting : null,
   };
+};
+
+const APP_ID = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * The app's bundle id or package name, from whatever this runtime exposes,
+ * without importing anything: expo-application when it is installed, the
+ * `app=` parameter React Native puts on the bundle URL it asks Metro for,
+ * then the app config expo-constants embeds in the binary.
+ */
+const readAppId = (platform: string | null): string | null => {
+  const global = globalAny();
+  try {
+    const id = global.expo?.modules?.ExpoApplication?.applicationId;
+    if (typeof id === "string" && APP_ID.test(id)) return id;
+  } catch {
+    // expo-application absent
+  }
+  try {
+    const url = stringify(readNativeConstants("SourceCode")?.scriptURL);
+    const id = url ? /[?&]app=([A-Za-z0-9._-]+)/.exec(url)?.[1] : null;
+    if (id) return id;
+  } catch {
+    // no SourceCode module
+  }
+  try {
+    let manifest = global.expo?.modules?.ExponentConstants?.manifest;
+    if (typeof manifest === "string") manifest = JSON.parse(manifest);
+    const id = platform === "ios" ? manifest?.ios?.bundleIdentifier : manifest?.android?.package;
+    if (typeof id === "string" && APP_ID.test(id)) return id;
+  } catch {
+    // no embedded config, or not JSON
+  }
+  return null;
+};
+
+/**
+ * What the app tells the hub about itself when it connects: enough for the
+ * hub to recognize it after a restart without a stable id, to look up why
+ * it went away, and to send it to its own project's hub when two projects
+ * share a machine.
+ */
+export const readAppIdentity = (): { platform: string | null; appId: string | null } => {
+  try {
+    const platform = platformOf(readPlatformConstants());
+    return { platform, appId: readAppId(platform) };
+  } catch {
+    return { platform: null, appId: null };
+  }
 };
 
 interface ContextHost {

@@ -202,6 +202,8 @@ failure screenshots in the dashboard.
 | `render_component` | Mount a component inside the running app, under its real providers |
 | `snapshot_baseline`, `compare_snapshot` | A visual diff that names the component owning the changed region |
 | `export_session`, `export_flow` | One correlated timeline, and actions paired with the consequences they caused |
+| `get_logs`, `get_events_since`, `wait_for_event` | Everything since a cursor, paged, even an hour back: what memory no longer holds is read from the session file. A wait ends the moment the app goes away, with the reason Android or the iOS simulator recorded (`LOW_MEMORY`, `CRASH`, `USER_REQUESTED`) |
+| `push_file`, `pull_file` | Files in and out of the app's private data directory, md5 checked, 100 MB in one call |
 | `save_flow`, `list_flows`, `get_flow`, `run_flow`, `propose_flow_repair` | Persist a runtime scenario, replay it with assertions and screenshots, and create a reviewable repair candidate when a strongly identified target moves |
 | `audit_accessibility` | What React renders but the accessibility tree does not expose |
 | `list_plugins`, `asc_*`, `gplay_*` | The release around the app: has the build finished processing, where is the version in review, what is production serving, what do the store reviews say. And driving it: distribute to TestFlight, submit for review, promote a track, widen or halt a staged rollout |
@@ -220,7 +222,10 @@ text, submit, scroll, all by element, never by pixels, and it reads the
 field back to say whether the text landed), typed dev actions
 (`list_actions`/`run_action`: navigate, seed, login without touching the
 UI), and a correlated event flow (`wait_for_event`, `get_events_since`) that
-replaces sleeps with real signals like `screen.ready`. Works in Expo Go,
+replaces sleeps with real signals like `screen.ready`. A run that takes an
+hour is awaited from a shell instead, with no model turn in between:
+`npx rn-devtools-hub wait --contains "[Batch] done" --fail-on-disconnect`
+exits 0 on the event, 2 on the timeout and 3 when the app goes away. Works in Expo Go,
 development builds and bare React Native, and in CI without any simulator:
 enable it with `devtools.attachUiAutomation()`.
 

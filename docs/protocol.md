@@ -7,7 +7,23 @@ LLM to integrate any app.
 ## Transport
 
 - The app opens a WebSocket to the hub and sends
-  `{kind:"hello", role:"device", appName, deviceName, stableId}`
+  `{kind:"hello", role:"device", appName, deviceName, stableId, platform, appId, features}`.
+  `platform` and `appId` (bundle id or package name) are read by the SDK
+  when the runtime exposes them, and are null otherwise. `features:
+  ["redirect"]` says the SDK can follow a redirect.
+- To an SDK that announced `redirect`, the hub answers `{kind:"welcome",
+  deviceId}`, or `{kind:"redirect", port, project}` when the app belongs to
+  another project whose hub runs on this machine (its appName or appId
+  matches that project, and not this one). The SDK reconnects to the same
+  host on that port and resends what it had sent since the socket opened;
+  after three failed attempts it returns to its configured `serverUrl`.
+  `RN_DEVTOOLS_REDIRECT=off` on a hub turns this off.
+- Without a `stableId`, the same app on the same device coming back (same
+  appName, deviceName and platform) takes back its previous entry while that
+  entry is disconnected, so a restart keeps its device id and its session
+  file. A connected entry is never taken over. Entries without a stable id
+  that stay disconnected for 30 minutes are dropped; their session file
+  stays.
 - Events are sent in batches: `{kind:"events", events: DevtoolsEvent[]}`
 - `DevtoolsEvent = { id: number, type: string, ts: epochMs, payload: object }`
 - The dashboard sends `{kind:"hello", role:"dashboard", token}` (token required)
@@ -37,6 +53,17 @@ LLM to integrate any app.
 | `screen.frame` | format ("jpg"), base64 (WITHOUT truncation: use emitRaw) | Mirror |
 | `screen.ready` | screen or null (emit via `devtools.markScreenReady("Login")`) | Agents: replaces sleeps after a reload or navigation |
 | `ui.change` | generation (auto, throttled, requires `attachUiAutomation()`) | Agents: signals that the UI committed new content |
+
+## Events the hub adds to a device's bus
+
+These carry `source: "hub"` and go wherever the app's events go: the
+history, the session file, `get_events_since` and `wait_for_event`.
+
+| type | payload |
+| --- | --- |
+| `device.connected` | deviceId, appName, deviceName, platform, appId, connection (count), reconnect, awayMs |
+| `device.disconnected` | deviceId, appName, deviceName, connection, connectedForMs, lastCursor |
+| `device.exit` | deviceId, disconnectSeq, reason (`LOW_MEMORY`, `CRASH`, `ANR`, `USER_REQUESTED`, ... from Android's ApplicationExitInfo, `CRASH` from an iOS simulator crash report, `STILL_RUNNING` when the process outlived its socket, null when unknown), plus subreason, description, pid, at, processAlive, target, source |
 
 ## Commands (dashboard to app)
 
@@ -135,7 +162,8 @@ cannot know which simulator it runs on.
 | Tool | Role |
 | --- | --- |
 | `list_targets` | booted simulators and adb devices with their state |
-| `repair_adb_routes` | restore adb reverse mappings after a USB or emulator reconnection |
+| `repair_adb_routes` | restore adb reverse mappings after a USB or emulator reconnection, always symmetric; a device port routed to another live hub or listening process is left alone and reported with its owner (`force` overrides) |
+| `push_file` / `pull_file` | copy a file into or out of the app's private data directory, md5 checked: `adb push` then `run-as cp` on a debuggable Android build, the app's data container on an iOS simulator |
 | `set_permission` | pre-grant/revoke permissions so popups never appear (iOS cannot pre-grant notifications or camera) |
 | `launch_app` | zero-dialog launch: `simctl launch --initialUrl` (iOS), explicit-component `am start` (Android), dev-menu onboarding skipped |
 | `terminate_app` / `open_url` | lifecycle and deep links |
@@ -170,6 +198,17 @@ The MCP tools `get_events_since {cursor}` and `wait_for_event {type,
 payloadContains, timeoutMs}` use it to follow the stream without polling
 races: an agent taps, then waits for the matching `network.response` or
 `screen.ready` instead of sleeping.
+
+Memory keeps the last 3000 events per device; the session file keeps all of
+them. `get_events_since` with a cursor and `get_logs` with `since` page
+forward from it, oldest first: `hasMore` and the returned `cursor` give the
+next page, and a cursor older than memory is read from the session file
+(`source: "session-file+memory"`). When even the file does not reach back,
+the answer says `truncated: true` with `firstAvailableCursor`.
+`wait_for_event {failOnDisconnect: true}` ends with `ok: false`,
+`reason: "device-disconnected"` and the `device.exit` details as soon as the
+app goes away. `npx rn-devtools-hub wait` chains these calls for waits longer
+than two minutes.
 
 ## Hub HTTP endpoints
 

@@ -2,6 +2,30 @@
 
 Generated automatically from conventional commits.
 
+## [0.22.0](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.21.0...v0.22.0) (2026-09-05)
+
+### Features
+
+* **mcp:** announce the project dashboard ([4ba8ed2](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/4ba8ed2dec68f800eec53a7798d8e86a4519ca9c))
+
+## [0.21.0](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.20.0...v0.21.0) (2026-09-05)
+
+### Features
+
+* **mcp:** require explicit runtime evidence ([06cb50c](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/06cb50c5e45e851a14558e72b370f5a752a43ac4))
+
+## [0.20.0](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.19.1...v0.20.0) (2026-09-03)
+
+### Features
+
+* **mcp:** recover interrupted native sessions ([492c2e2](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/492c2e28b4632b61a5eacc48513749c7d54c8199))
+
+## [0.19.1](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.19.0...v0.19.1) (2026-09-03)
+
+### Bug Fixes
+
+* **mcp:** make app switching deterministic ([0c5b77e](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/0c5b77eec56a694b59fcbc2c464d50f05bb71f46))
+
 ## [0.19.0](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.18.0...v0.19.0) (2026-09-02)
 
 ### Features

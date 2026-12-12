@@ -13,6 +13,7 @@ import {
   DevtoolsInitOptions,
   IncomingCommand,
 } from "./types";
+import { readAppIdentity } from "./context";
 
 const DEFAULT_MAX_BUFFER = 1000;
 /** 256 KB: large enough for a screen frame, small enough not to freeze
@@ -23,6 +24,20 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 10000;
 const HEARTBEAT_INTERVAL_MS = 5000;
 const CONNECTION_STALE_MS = 15000;
+/** A hub answers a redirect-capable hello within this window, or never
+ * (an older hub): past it, what was sent is no longer kept for replay */
+const REPLAY_WINDOW_MS = 5000;
+/** Bounds a redirect loop between two hubs that disagree */
+const MAX_REDIRECTS = 5;
+/** Failed attempts on a redirected port before going back to serverUrl */
+const REDIRECT_FAILURES = 3;
+
+/** ws://host:8973/path with another port, without the URL class (React
+ * Native's does not implement setting a port) */
+export const withPort = (url: string, port: number): string | null => {
+  const match = /^(wss?:\/\/)(\[[^\]]+\]|[^/:?#]+)(:\d+)?(.*)$/.exec(url);
+  return match ? `${match[1]}${match[2]}:${port}${match[4]}` : null;
+};
 
 export class DevtoolsTransport {
   private ws: WebSocket | null = null;
@@ -37,6 +52,16 @@ export class DevtoolsTransport {
   private heartbeatConfirmed = false;
   private stopped = false;
   private commandHandlers = new Map<string, CommandHandler>();
+  /** Where the transport connects: serverUrl, or the port a hub sent it to */
+  private currentUrl: string;
+  private redirects = 0;
+  private redirectFailures = 0;
+  private opened = false;
+  private openedAt = 0;
+  /** Events sent since the socket opened, until the hub welcomes us: a
+   * redirect puts them back in the buffer for the right hub */
+  private replay: DevtoolsEvent[] = [];
+  private readonly identity: { platform: string | null; appId: string | null };
 
   private readonly options: Required<
     Pick<
@@ -55,6 +80,8 @@ export class DevtoolsTransport {
       flushIntervalMs: options.flushIntervalMs ?? DEFAULT_FLUSH_MS,
       maxBatchBytes: Math.max(1024, options.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES),
     };
+    this.currentUrl = options.serverUrl;
+    this.identity = readAppIdentity();
   }
 
   start(): void {
@@ -163,6 +190,11 @@ export class DevtoolsTransport {
       this.buffer = [...events, ...this.buffer].slice(-this.options.maxBufferSize);
       return;
     }
+    if (Date.now() - this.openedAt <= REPLAY_WINDOW_MS) {
+      this.replay = [...this.replay, ...events].slice(-this.options.maxBufferSize);
+    } else if (this.replay.length) {
+      this.replay = [];
+    }
     // More waiting: drain on the next tick rather than in this one
     if (this.buffer.length) setTimeout(() => this.flush(), 0);
   }
@@ -170,16 +202,22 @@ export class DevtoolsTransport {
   private connect(): void {
     if (this.stopped) return;
 
+    this.opened = false;
     try {
       this.connectionStartedAt = Date.now();
-      this.ws = new WebSocket(this.options.serverUrl);
+      this.ws = new WebSocket(this.currentUrl);
     } catch {
+      this.noteFailedAttempt();
       this.scheduleReconnect();
       return;
     }
 
     this.ws.onopen = () => {
       this.reconnectAttempt = 0;
+      this.redirectFailures = 0;
+      this.opened = true;
+      this.openedAt = Date.now();
+      this.replay = [];
       this.lastServerActivity = Date.now();
       this.heartbeatConfirmed = false;
       try {
@@ -190,6 +228,10 @@ export class DevtoolsTransport {
             appName: this.options.appName,
             deviceName: this.options.deviceName,
             stableId: this.options.stableId,
+            platform: this.identity.platform,
+            appId: this.identity.appId,
+            // This SDK follows a redirect to another project's hub
+            features: ["redirect"],
           })
         );
       } catch {
@@ -209,8 +251,51 @@ export class DevtoolsTransport {
 
     this.ws.onclose = () => {
       this.ws = null;
+      if (!this.opened) this.noteFailedAttempt();
       this.scheduleReconnect();
     };
+  }
+
+  /** A redirected port that keeps refusing is given up: serverUrl is where
+   * the app was configured to go, and the hub there can redirect again */
+  private noteFailedAttempt(): void {
+    if (this.currentUrl === this.options.serverUrl) return;
+    this.redirectFailures += 1;
+    if (this.redirectFailures >= REDIRECT_FAILURES) {
+      this.currentUrl = this.options.serverUrl;
+      this.redirectFailures = 0;
+    }
+  }
+
+  /**
+   * Another project's app reached this hub: the hub knows which hub it
+   * belongs to, and sends it there. What was already sent to the wrong hub
+   * is put back at the head of the buffer, so the right one receives the
+   * whole run, app.info included.
+   */
+  private redirect(port: unknown): void {
+    const next = Number(port);
+    if (!Number.isInteger(next) || next < 1 || next > 65535) return;
+    if (this.redirects >= MAX_REDIRECTS) return;
+    const url = withPort(this.options.serverUrl, next);
+    if (!url || url === this.currentUrl) return;
+    this.redirects += 1;
+    this.currentUrl = url;
+    this.redirectFailures = 0;
+    this.reconnectAttempt = 0;
+    this.buffer = [...this.replay, ...this.buffer].slice(-this.options.maxBufferSize);
+    this.replay = [];
+    try {
+      this.ws?.close();
+    } catch {
+      this.ws = null;
+      this.scheduleReconnect();
+    }
+  }
+
+  /** The URL this transport connects to now */
+  get url(): string {
+    return this.currentUrl;
   }
 
   /** Detects half-open sockets. Mobile networks, a restarted hub and an app
@@ -261,6 +346,14 @@ export class DevtoolsTransport {
 
     if (parsed?.kind === "pong") {
       this.heartbeatConfirmed = true;
+      return;
+    }
+    if (parsed?.kind === "welcome") {
+      this.replay = [];
+      return;
+    }
+    if (parsed?.kind === "redirect") {
+      this.redirect((parsed as { port?: unknown }).port);
       return;
     }
     if (parsed?.type !== "command" || !parsed.command) return;

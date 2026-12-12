@@ -2,7 +2,7 @@
  * Transport tests: ring buffer, batching, commands, no-op before init
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { DevtoolsTransport } from "../src/client/transport";
+import { DevtoolsTransport, withPort } from "../src/client/transport";
 import { devtools } from "../src/client/index";
 import {
   truncateForWire,
@@ -403,5 +403,104 @@ describe("emit and binary payloads", () => {
       console.warn = original;
       devtools.stop();
     }
+  });
+});
+
+describe("two projects, one machine: redirects", () => {
+  const start = () => {
+    const transport = new DevtoolsTransport({
+      serverUrl: "ws://192.168.1.20:8973",
+      appName: "vizyon-kreyol",
+      maxBufferSize: 50,
+      flushIntervalMs: 999999,
+    });
+    transport.start();
+    return transport;
+  };
+
+  it("announces that it can follow a redirect", () => {
+    start();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+    const hello = JSON.parse(ws.sent[0]);
+    expect(hello.features).toContain("redirect");
+    expect(hello).toHaveProperty("platform");
+    expect(hello).toHaveProperty("appId");
+  });
+
+  it("moves to the port it is sent to and resends what the wrong hub received", () => {
+    vi.useFakeTimers();
+    try {
+      const transport = start();
+      const first = FakeWebSocket.instances[0];
+      first.simulateOpen();
+      transport.enqueue("app.info", { appName: "vizyon-kreyol" });
+      transport.flush();
+      expect(first.sent).toHaveLength(2);
+
+      first.onmessage?.({ data: JSON.stringify({ kind: "redirect", port: 8974 }) });
+      expect(first.readyState).toBe(3);
+      expect(transport.url).toBe("ws://192.168.1.20:8974");
+
+      vi.advanceTimersByTime(1000);
+      const second = FakeWebSocket.instances[1];
+      expect(second.url).toBe("ws://192.168.1.20:8974");
+      second.simulateOpen();
+      // hello, then the replayed app.info: the right hub gets the whole run
+      expect(second.sent).toHaveLength(2);
+      expect(JSON.parse(second.sent[1]).events[0].type).toBe("app.info");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("forgets what it sent once a hub welcomes it", () => {
+    vi.useFakeTimers();
+    try {
+      const transport = start();
+      const first = FakeWebSocket.instances[0];
+      first.simulateOpen();
+      transport.enqueue("app.info", {});
+      transport.flush();
+      first.onmessage?.({ data: JSON.stringify({ kind: "welcome", deviceId: "d1" }) });
+      first.onmessage?.({ data: JSON.stringify({ kind: "redirect", port: 8974 }) });
+      vi.advanceTimersByTime(1000);
+      const second = FakeWebSocket.instances[1];
+      second.simulateOpen();
+      expect(second.sent).toHaveLength(1); // the hello only
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes back to serverUrl when the redirected port keeps refusing", () => {
+    vi.useFakeTimers();
+    try {
+      const transport = start();
+      FakeWebSocket.instances[0].simulateOpen();
+      FakeWebSocket.instances[0].onmessage?.({ data: JSON.stringify({ kind: "redirect", port: 8974 }) });
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        vi.advanceTimersByTime(20000);
+        FakeWebSocket.instances[FakeWebSocket.instances.length - 1].close(); // refused
+      }
+      expect(transport.url).toBe("ws://192.168.1.20:8973");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a malformed redirect", () => {
+    const transport = start();
+    FakeWebSocket.instances[0].simulateOpen();
+    FakeWebSocket.instances[0].onmessage?.({ data: JSON.stringify({ kind: "redirect", port: "nope" }) });
+    expect(transport.url).toBe("ws://192.168.1.20:8973");
+    expect(FakeWebSocket.instances[0].readyState).toBe(1);
+  });
+
+  it("rewrites only the port of the configured URL", () => {
+    expect(withPort("ws://192.168.1.20:8973", 8974)).toBe("ws://192.168.1.20:8974");
+    expect(withPort("ws://localhost", 8975)).toBe("ws://localhost:8975");
+    expect(withPort("wss://[::1]:8973/hub?x=1", 8976)).toBe("wss://[::1]:8976/hub?x=1");
+    expect(withPort("not a url", 8976)).toBeNull();
   });
 });

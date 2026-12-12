@@ -16,12 +16,13 @@
  * line instead of the whole session.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 
 const SESSION_DIR = join(".rn-devtools", "sessions");
 const DEFAULT_KEEP_SESSIONS = 20;
-const MAX_EXPORT_EVENTS = 20000;
+export const MAX_EXPORT_EVENTS = 20000;
 const SUMMARY_LIMIT = 20;
 
 /** Events that would bloat the file without helping a post-hoc read */
@@ -137,11 +138,61 @@ export const parseSessionFile = (raw) => {
   return { meta, events };
 };
 
+/**
+ * One session, capped at MAX_EXPORT_EVENTS. The cap is reported, never
+ * silent: an export that drops the first half of a one-hour run and still
+ * reads like the whole run sends an investigation to the wrong place.
+ */
 export const readSession = (projectRoot, sessionId) => {
   const file = join(sessionRoot(projectRoot), `${String(sessionId).replace(/[^A-Za-z0-9_.-]/g, "")}.jsonl`);
   if (!existsSync(file)) throw new Error(`Unknown session: ${sessionId}`);
   const { meta, events } = parseSessionFile(readFileSync(file, "utf-8"));
-  return { meta, events: events.slice(-MAX_EXPORT_EVENTS) };
+  const kept = events.slice(-MAX_EXPORT_EVENTS);
+  return { meta, events: kept, totalEvents: events.length, omitted: events.length - kept.length, file };
+};
+
+/**
+ * Events of a session file, oldest first, for a query that reaches past the
+ * in-memory window.
+ *
+ * The hub keeps the last few thousand events per device in memory and
+ * every event in the file, so a cursor taken an hour ago points at events
+ * the file still has. Streamed line by line: a one-hour run can be tens of
+ * megabytes, and `prefilter` rejects most lines before they are parsed.
+ * Sequence numbers only grow within a file, so reading stops at `before`.
+ */
+export const readSessionEvents = async (file, { after = 0, before = Infinity, prefilter = null, match = null, limit = Infinity } = {}) => {
+  const events = [];
+  if (!file || !existsSync(file)) return { events, missing: true, more: false };
+  const lines = createInterface({ input: createReadStream(file, { encoding: "utf-8" }), crlfDelay: Infinity });
+  let more = false;
+  try {
+    for await (const line of lines) {
+      if (!line || (prefilter && !prefilter(line))) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue; // the line being written right now
+      }
+      if (parsed?.kind !== "event") continue;
+      const seq = Number(parsed.seq ?? 0);
+      if (seq >= before) break;
+      if (seq <= after) continue;
+      const { kind: _kind, ...event } = parsed;
+      if (match && !match(event)) continue;
+      if (events.length >= limit) {
+        more = true;
+        break;
+      }
+      events.push(event);
+    }
+  } catch {
+    // unreadable file: what was read is still an answer
+  } finally {
+    lines.close();
+  }
+  return { events, missing: false, more };
 };
 
 // ====================================================================
@@ -184,7 +235,7 @@ export const summarizeEvent = (event) => {
  * Builds the artifact. Pure on purpose: the correlation logic is what
  * matters and it must be testable without touching a disk.
  */
-export const buildSessionExport = (meta, events) => {
+export const buildSessionExport = (meta, events, { totalEvents = null, omitted = 0 } = {}) => {
   const list = Array.isArray(events) ? events : [];
   const startedAt = meta?.startedAt ?? list[0]?.ts ?? null;
   const endedAt = list.length ? list[list.length - 1].ts : startedAt;
@@ -229,6 +280,11 @@ export const buildSessionExport = (meta, events) => {
       endedAt,
       durationMs: startedAt === null || endedAt === null ? null : endedAt - startedAt,
       eventCount: list.length,
+      ...(omitted > 0 ? {
+        totalEvents,
+        omittedEvents: omitted,
+        cap: `This export keeps the last ${MAX_EXPORT_EVENTS} events. The ${omitted} oldest are left out here and are still in the session file.`,
+      } : {}),
     },
     summary: {
       requests: allRequests.length,
@@ -282,6 +338,7 @@ export const renderSessionMarkdown = (exported) => {
     `- Crashes: ${summary.crashes}, console errors: ${summary.consoleErrors}`,
     `- Screens: ${summary.screens.length ? summary.screens.join(" > ") : "none recorded"}`,
   ];
+  if (session.cap) lines.push(`- Note: ${session.cap}`);
 
   if (exported.crashes.length) {
     lines.push("", "## Crashes", "");
@@ -327,7 +384,7 @@ export const SESSION_TOOLS = [
   {
     name: "export_session",
     description:
-      "Exports one session as a single correlated artifact: network, console, crashes, navigation and UI changes on ONE timeline relative to the session start, plus the crash, failed-request and console-error sections an investigation opens first. Omit sessionId for the most recent session. format:\"markdown\" pastes into a GitHub issue as it is; format:\"json\" is for further processing.",
+      "Exports one session as a single correlated artifact: network, console, crashes, navigation and UI changes on ONE timeline relative to the session start, plus the crash, failed-request and console-error sections an investigation opens first. Keeps the last 20,000 events and says so when the session holds more. Omit sessionId for the most recent session. format:\"markdown\" pastes into a GitHub issue as it is; format:\"json\" is for further processing.",
     inputSchema: {
       type: "object",
       properties: {
@@ -355,8 +412,8 @@ export const handleSessionTool = (name, args, projectRoot) => {
     const sessions = listSessions(projectRoot);
     const id = args.sessionId ?? sessions[0]?.id;
     if (!id) throw new Error("No session recorded yet: connect an app and act on it first");
-    const { meta, events } = readSession(projectRoot, id);
-    const exported = buildSessionExport(meta, events);
+    const { meta, events, totalEvents, omitted } = readSession(projectRoot, id);
+    const exported = buildSessionExport(meta, events, { totalEvents, omitted });
     return args.format === "markdown" ? renderSessionMarkdown(exported) : exported;
   }
   return undefined;

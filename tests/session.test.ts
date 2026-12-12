@@ -239,3 +239,65 @@ describe("artifact directory", () => {
     }
   });
 });
+
+describe("reading past the in-memory window", () => {
+  const writeSession = (count: number) => {
+    const root = mkdtempSync(join(tmpdir(), "rn-devtools-read-"));
+    const opened = sessionModule.openSession(root, "d1", { appName: "demo", deviceName: "phone" });
+    const events = Array.from({ length: count }, (_, index) => ({
+      id: index + 1,
+      seq: index + 1,
+      ts: 1000 + index,
+      type: index % 3 === 0 ? "console" : "network.request",
+      payload: index % 3 === 0 ? { level: "log", args: [`[Batch] q${index}`] } : { url: `/q/${index}` },
+    }));
+    sessionModule.appendEvents(opened.file, events);
+    return { root, file: opened.file as string, id: opened.id as string };
+  };
+
+  it("streams the events after a cursor and before the memory window, oldest first", async () => {
+    const { file } = writeSession(30);
+    const read = await sessionModule.readSessionEvents(file, { after: 10, before: 20 });
+    expect(read.missing).toBe(false);
+    expect(read.events.map((event: { seq: number }) => event.seq)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    // The line marker is stripped: these are events, not file records
+    expect(read.events[0].kind).toBeUndefined();
+  });
+
+  it("filters before parsing, matches after, and says when a page is full", async () => {
+    const { file } = writeSession(30);
+    const read = await sessionModule.readSessionEvents(file, {
+      after: 0,
+      prefilter: (line: string) => line.includes('"type":"console"'),
+      match: (event: { type: string }) => event.type === "console",
+      limit: 3,
+    });
+    expect(read.events.map((event: { seq: number }) => event.seq)).toEqual([1, 4, 7]);
+    expect(read.more).toBe(true);
+  });
+
+  it("reports a missing file instead of an empty history", async () => {
+    const read = await sessionModule.readSessionEvents("/nonexistent/session.jsonl", { after: 0 });
+    expect(read).toEqual({ events: [], missing: true, more: false });
+  });
+
+  it("says when export_session hit its cap, and how much it left out", () => {
+    const { root, id } = writeSession(sessionModule.MAX_EXPORT_EVENTS + 5);
+    const exported = sessionModule.handleSessionTool("export_session", { sessionId: id }, root) as SessionExport;
+    expect(exported.session.eventCount).toBe(sessionModule.MAX_EXPORT_EVENTS);
+    expect(exported.session.totalEvents).toBe(sessionModule.MAX_EXPORT_EVENTS + 5);
+    expect(exported.session.omittedEvents).toBe(5);
+    expect(String(exported.session.cap)).toMatch(/last 20000 events/);
+    const markdown = sessionModule.handleSessionTool("export_session", { sessionId: id, format: "markdown" }, root) as string;
+    expect(markdown).toMatch(/- Note: This export keeps the last 20000 events\. The 5 oldest/);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("adds nothing when the whole session fits", () => {
+    const { root, id } = writeSession(10);
+    const exported = sessionModule.handleSessionTool("export_session", { sessionId: id }, root) as SessionExport;
+    expect(exported.session.omittedEvents).toBeUndefined();
+    expect(exported.session.cap).toBeUndefined();
+    rmSync(root, { recursive: true, force: true });
+  });
+});

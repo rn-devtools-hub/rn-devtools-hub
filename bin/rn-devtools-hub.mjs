@@ -48,6 +48,8 @@ if (command === "--help" || command === "-h" || command === "help") {
 
   Environment:
     RN_DEVTOOLS_TOKEN              Pin the dashboard token (default: random)
+    RN_DEVTOOLS_REDIRECT=off       Keep every app on this hub, even one another
+                                   running hub recognizes as its own
     EXPO_PUBLIC_RN_DEVTOOLS_PORT   Read by the app: the port it connects to.
                                    Set it when the hub is not on 8973, and
                                    restart Metro so it is inlined.

@@ -15,6 +15,7 @@
 
 import { createHash } from "node:crypto";
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { spawn, which } from "./runtime.mjs";
 
@@ -104,26 +105,148 @@ const requireTool = (kind) => {
   }
 };
 
-/** Reinstalls adb reverse mappings after a USB transport reconnect. adb
+/** `adb reverse --list` prints one route per line, "UsbFfs tcp:8973 tcp:8974"
+ * or "(reverse) tcp:8081 tcp:8081": device port first, host port second */
+export const parseReverseList = (text) => {
+  const routes = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const match = /tcp:(\d+)\s+tcp:(\d+)\s*$/.exec(line.trim());
+    if (match) routes.push({ devicePort: Number(match[1]), hostPort: Number(match[2]) });
+  }
+  return routes;
+};
+
+/**
+ * The project of the hub listening on a host port, asked of that hub.
+ *
+ * list_devices names the project on every hub version that has a project
+ * at all, so an older hub on the same machine is still recognized.
+ */
+export const probeHub = async (port, fetchImpl = fetch) => {
+  try {
+    const response = await fetchImpl(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "whoami",
+        method: "tools/call",
+        params: { name: "list_devices", arguments: { connectedOnly: false } },
+      }),
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) return null;
+    const message = await response.json();
+    const project = JSON.parse(String(message?.result?.content?.[0]?.text)).project;
+    if (!project || typeof project !== "object") return null;
+    return {
+      port,
+      name: project.name ?? null,
+      directory: project.directory ?? null,
+      identity: Array.isArray(project.identity) ? project.identity : [],
+    };
+  } catch {
+    return null; // nothing there, not a hub, or an answer we cannot read
+  }
+};
+
+/** Whether anything accepts connections on a host port */
+export const isPortListening = (port, timeoutMs = 800) => new Promise((resolve) => {
+  const socket = createConnection({ host: "127.0.0.1", port });
+  const done = (value) => {
+    socket.destroy();
+    resolve(value);
+  };
+  socket.setTimeout(timeoutMs, () => done(false));
+  socket.once("connect", () => done(true));
+  socket.once("error", () => done(false));
+});
+
+/**
+ * Reinstalls adb reverse mappings after a USB transport reconnect. adb
  * forgets these mappings independently of the emulator process, so checking
- * them only once when Metro starts is insufficient. */
-export const repairAdbRoutes = async ({ target, ports }, runner = runCommand) => {
+ * them only once when Metro starts is insufficient.
+ *
+ * It reads the existing routes FIRST. Two hubs on one Mac share the phone,
+ * and a device port is a single slot: writing `tcp:8973 tcp:8973` over a
+ * route that sends device 8973 to another live hub takes the device away
+ * from that hub, and the other project loses its app in the middle of a run
+ * with nothing saying why. A route to something still listening is
+ * therefore left alone and reported with its owner; only a route to nothing
+ * is replaced, and `force` overrides the check when replacing it is the
+ * point.
+ */
+export const repairAdbRoutes = async ({ target, ports, force = false }, runner = runCommand, context = {}) => {
   const { kind, id } = await resolveTarget(target, "android");
   if (kind !== "adb") throw new Error("ADB routes require an Android target");
-  requireTool(kind);
+  // A caller-supplied runner (tests, a dry run) needs no binary on PATH
+  if (runner === runCommand) requireTool(kind);
   const unique = [...new Set((ports ?? []).map(Number))].filter(
     (port) => Number.isInteger(port) && port > 0 && port < 65536
   );
   if (!unique.length) throw new Error("Pass at least one valid TCP port");
+  const ownPort = Number(context.hubPort) || null;
+  const probe = context.probeHub ?? probeHub;
+  const listening = context.isPortListening ?? isPortListening;
+  const listed = await runner(["adb", "-s", id, "reverse", "--list"]);
+  const existing = listed.ok ? parseReverseList(textOf(listed)) : [];
+
   const routes = [];
   for (const port of unique) {
+    const current = existing.find((route) => route.devicePort === port);
+    let replaced = null;
+    if (current && current.hostPort !== port) {
+      const owner = current.hostPort === ownPort
+        ? { self: true }
+        : await probe(current.hostPort);
+      const busy = owner ? true : await listening(current.hostPort);
+      if (busy && !force) {
+        const who = owner?.self
+          ? "this hub"
+          : owner
+            ? `the hub of ${owner.directory ?? owner.name ?? "another project"}`
+            : "a process that is still listening";
+        routes.push({
+          port,
+          ok: false,
+          reason: "route-in-use",
+          route: `tcp:${port} -> tcp:${current.hostPort}`,
+          ...(owner && !owner.self ? { owner: { port: owner.port, project: owner.name, directory: owner.directory } } : {}),
+          hint: `Device port ${port} is routed to host port ${current.hostPort}, where ${who} is listening. ` +
+            "Rewriting it would take the device away from it. Point this app at its own hub port instead " +
+            `(EXPO_PUBLIC_RN_DEVTOOLS_PORT${ownPort ? `=${ownPort}` : ""}, then restart Metro), ` +
+            "or pass force:true if that route is no longer wanted.",
+        });
+        continue;
+      }
+      replaced = `tcp:${current.hostPort}`;
+    }
     const result = await runner(adbReverseArgv(id, port));
-    routes.push({ port, ok: result.ok, ...(result.ok ? {} : { error: result.error || textOf(result) }) });
+    routes.push({
+      port,
+      ok: result.ok,
+      ...(replaced ? { replaced } : {}),
+      ...(result.ok ? {} : { error: result.error || textOf(result) }),
+    });
   }
+
+  // A device port routed to THIS hub from another number is how the
+  // collision in the field started: it works for this app, and it is the
+  // other project's port. Say so; removing it is the user's call.
+  const warnings = ownPort
+    ? existing
+      .filter((route) => route.hostPort === ownPort && route.devicePort !== ownPort)
+      .map((route) =>
+        `Device port ${route.devicePort} is routed to this hub (host port ${ownPort}). An app that reaches this hub ` +
+        `that way holds device port ${route.devicePort}, which another hub may need. Point the app at port ${ownPort} ` +
+        `(EXPO_PUBLIC_RN_DEVTOOLS_PORT=${ownPort}) and remove the route: adb -s ${id} reverse --remove tcp:${route.devicePort}`)
+    : [];
+
   return {
     ok: routes.every((route) => route.ok),
     target: `adb:${id}`,
     routes,
+    ...(warnings.length ? { warnings } : {}),
   };
 };
 
@@ -869,8 +992,13 @@ export const sessionStart = async (args, { waitForEvent, projectRoot, hubPort })
     const repaired = await repairAdbRoutes({
       target,
       ports: [metroPort, hubPort, ...(args.adbPorts ?? [])],
+    }, runCommand, { hubPort });
+    steps.push({
+      step: "adb-routes",
+      ok: repaired.ok,
+      routes: repaired.routes,
+      ...(repaired.warnings ? { warnings: repaired.warnings } : {}),
     });
-    steps.push({ step: "adb-routes", ok: repaired.ok, routes: repaired.routes });
     // Android has no --initialUrl equivalent: build the dev-client deep
     // link, which needs the app scheme (exp+<slug> by default)
     const scheme = args.scheme || expoSchemeFromProject(projectRoot);
@@ -1284,8 +1412,8 @@ export const NATIVE_TOOLS = [
   },
   {
     name: "repair_adb_routes",
-    description: "Restores adb reverse mappings lost after an emulator or USB reconnection. Defaults to Metro 8081 and the current Hub port. Omit target only when exactly one Android target is ready.",
-    inputSchema: { type: "object", properties: { ...targetProp, ports: { type: "array", minItems: 1, items: { type: "integer", minimum: 1, maximum: 65535 } } }, additionalProperties: false },
+    description: "Restores adb reverse mappings lost after an emulator or USB reconnection, always symmetric (device N to host N). Defaults to Metro 8081 and the current Hub port. Reads the existing routes first: a device port routed to another live hub or listening process is left alone and reported with its owner, so one hub never takes the phone away from another (force:true overrides). Omit target only when exactly one Android target is ready.",
+    inputSchema: { type: "object", properties: { ...targetProp, ports: { type: "array", minItems: 1, items: { type: "integer", minimum: 1, maximum: 65535 } }, force: { type: "boolean", description: "Overwrite a route that points at another listening port" } }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
   {
@@ -1434,7 +1562,7 @@ export const handleNativeTool = async (name, args, helpers) => {
     case "repair_adb_routes": return repairAdbRoutes({
       ...args,
       ports: args.ports ?? [8081, helpers?.hubPort],
-    });
+    }, runCommand, { hubPort: helpers?.hubPort });
     case "set_permission": return setPermission(args);
     case "launch_app": return launchApp(args);
     case "terminate_app": return terminateApp(args);

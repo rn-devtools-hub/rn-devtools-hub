@@ -288,7 +288,7 @@ export const serve = ({ port, idleTimeout, fetch: handleRequest, websocket, allo
     );
     socket.setNoDelay(true);
 
-    const connection = createConnection(socket, { role: null, deviceId: null });
+    const connection = createConnection(socket, { role: null, deviceId: null, address: socket.remoteAddress ?? null });
     websocket.open?.(connection);
 
     let buffer = Buffer.alloc(0);

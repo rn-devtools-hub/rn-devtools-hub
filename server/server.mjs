@@ -14,16 +14,17 @@
  */
 
 import { readFileSync, readdirSync, existsSync, statSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
-import { dirname, join, resolve, sep, extname } from "node:path";
+import { basename, dirname, join, resolve, sep, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve, spawn, which } from "./runtime.mjs";
-import { NATIVE_TOOLS, handleNativeTool, runCommand, listTargets, getNativeLogs, screenshotNative } from "./native.mjs";
+import { NATIVE_TOOLS, handleNativeTool, runCommand, listTargets, getNativeLogs, screenshotNative, parseReverseList, probeHub, repairAdbRoutes } from "./native.mjs";
+import { probeAndroidExit, findIosCrashReport } from "./exit-reason.mjs";
 import { PROJECT_TOOL, projectContext } from "./project.mjs";
 import { A11Y_TOOLS, parseAndroidA11y, parseIosA11y, crossCheck } from "./a11y.mjs";
 import { BUILD_TOOL, runBuild } from "./build.mjs";
 import { upgradeTreeSources, upgradeSource, upgradeSources, isLocalNetwork } from "./symbolicate.mjs";
 import { ASSERT_TOOL, runAssert } from "./assert.mjs";
-import { SESSION_TOOLS, handleSessionTool, openSession, appendEvents, pruneSessions } from "./session.mjs";
+import { SESSION_TOOLS, handleSessionTool, openSession, appendEvents, pruneSessions, readSessionEvents } from "./session.mjs";
 import { VISUAL_TOOLS, writeBaseline, readBaseline, baselineTakenAt, decodePng, diffImages, explainDiff, changesSince } from "./visual.mjs";
 import { FLOW_TOOLS, createRecorder, startRecording, stopRecording, recordAct, buildFlow, needsRecordedVariable, renderFlowText, renderFlowMcp } from "./flow.mjs";
 import { HUBFLOW_TOOLS, durableFlowFromRecorded, listHubflowCatalog, proposeHubflowRepair, readHubflow, resolveHubflowArtifact, resolveHubflowPath, runHubflow, selectNativeFailureLogs, writeHubflow } from "./hubflow.mjs";
@@ -46,6 +47,44 @@ const PROJECT_NAME = (() => {
     return PROJECT_ROOT.split(sep).pop() ?? null;
   }
 })();
+
+/**
+ * Every name this project goes by, as declared on disk.
+ *
+ * Two hubs on one Mac serve two projects, and an app that reached the
+ * wrong one has to be recognized before it can be sent to the right one.
+ * The app announces its appName (and its bundle id when it can read it);
+ * the project declares a package name, an Expo name and slug, and native
+ * ids. Static files only: app.config.js is code and is not evaluated.
+ */
+const readExpoConfig = () => {
+  try {
+    const config = JSON.parse(readFileSync(join(PROJECT_ROOT, "app.json"), "utf-8"));
+    return config?.expo ?? config ?? {};
+  } catch {
+    return {};
+  }
+};
+const PROJECT_EXPO = readExpoConfig();
+const PROJECT_APP_IDS = {
+  android: typeof PROJECT_EXPO?.android?.package === "string" ? PROJECT_EXPO.android.package : null,
+  ios: typeof PROJECT_EXPO?.ios?.bundleIdentifier === "string" ? PROJECT_EXPO.ios.bundleIdentifier : null,
+};
+const PROJECT_IDENTITY = [...new Set(
+  [PROJECT_NAME, PROJECT_EXPO?.name, PROJECT_EXPO?.slug, PROJECT_APP_IDS.android, PROJECT_APP_IDS.ios, PROJECT_ROOT.split(sep).pop()]
+    .filter((value) => typeof value === "string" && value.trim())
+    .map((value) => value.trim())
+)];
+
+/** "VizyonKreyol", "vizyon-kreyol" and "@scope/vizyon_kreyol" are one name */
+const normalizeIdentity = (value) => String(value ?? "").toLowerCase().replace(/^@[^/]+\//, "").replace(/[^a-z0-9]/g, "");
+const identityMatches = (identity, hints) => {
+  const known = new Set(identity.map(normalizeIdentity).filter((value) => value.length >= 3));
+  return hints.some((hint) => {
+    const normalized = normalizeIdentity(hint);
+    return normalized.length >= 3 && known.has(normalized);
+  });
+};
 
 /**
  * The hub's own version, read from the package next to server/. An MCP client
@@ -181,6 +220,21 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 }
 
 const HISTORY_LIMIT_PER_DEVICE = 3000;
+/**
+ * A device with no stable id that has been gone this long is dropped from
+ * the table. Its session file stays on disk. Without this, one phone and
+ * one app accumulated d1 to d32 over two weeks of restarts, and every
+ * listing made an agent pick the live one out of the ghosts.
+ */
+const GHOST_DEVICE_TTL_MS = 30 * 60 * 1000;
+/** Android writes the exit record as the process dies, which can trail the
+ * socket close by a moment */
+const EXIT_PROBE_DELAY_MS = 1500;
+const EXIT_PROBE_RETRY_MS = 2500;
+/** How long wait_for_event holds a disconnect answer for its reason */
+const EXIT_WAIT_MS = 7000;
+/** RN_DEVTOOLS_REDIRECT=off keeps every app on this hub, whatever it is */
+const REDIRECT_ENABLED = String(process.env.RN_DEVTOOLS_REDIRECT ?? "").toLowerCase() !== "off";
 const MCP_PROTOCOL_VERSION = "2025-11-25";
 const MCP_COMMAND_TIMEOUT_MS = 8000;
 // Some device commands are structurally slower than reading a prop:
@@ -231,6 +285,269 @@ const notifyEventWaiters = (deviceId, events) => {
 };
 
 let nextDeviceId = 1;
+
+const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+const pushHistory = (device, events) => {
+  device.history.push(...events);
+  if (device.history.length > HISTORY_LIMIT_PER_DEVICE) {
+    device.history.splice(0, device.history.length - HISTORY_LIMIT_PER_DEVICE);
+  }
+};
+
+/**
+ * An event the HUB observed about a device, on that device's own bus.
+ *
+ * The bus is what wait_for_event, get_events_since and the session file
+ * read. An app being killed was only a console line on the hub and a
+ * dashboard refresh, so an agent waiting on a one-hour run learned of it
+ * when its timeout expired, or never.
+ */
+const emitHubEvent = (deviceId, type, payload) => {
+  const device = devices.get(deviceId);
+  const event = { id: 0, type, ts: Date.now(), source: "hub", payload };
+  if (device) {
+    device.lastSeq = device.lastSeq ?? 0;
+    event.seq = ++device.lastSeq;
+    pushHistory(device, [event]);
+    appendEvents(device.sessionFile, [event]);
+    notifyEventWaiters(deviceId, [event]);
+  }
+  broadcastToDashboards({ kind: "events", deviceId: deviceId ?? null, events: [event] });
+  return event;
+};
+
+/** Where each app was last launched by this hub (appId to target), so the
+ * reason an app went away is looked up on the device it runs on */
+const launchedTargets = new Map();
+
+const isConnected = (device) => device?.ws?.readyState === 1;
+
+const pruneGhostDevices = (now = Date.now()) => {
+  let removed = 0;
+  for (const [id, device] of devices) {
+    if (device.stableId || isConnected(device) || !device.disconnectedAt) continue;
+    if (now - device.disconnectedAt < GHOST_DEVICE_TTL_MS) continue;
+    devices.delete(id);
+    removed += 1;
+  }
+  if (removed) broadcastToDashboards({ kind: "devices", devices: deviceListPayload() });
+  return removed;
+};
+
+/**
+ * The entry a device without a stable id comes back to.
+ *
+ * Without a stable id every app start was a new device: a restart, a
+ * reload, Android killing the app mid-run. The agent then had to guess the
+ * new id, and one run was split across two sessions. The same app on the
+ * same device announcing itself again, while its previous entry is
+ * disconnected, is that device; a connected entry is never taken over, so
+ * two identical phones that are both up keep two entries.
+ */
+const reattachableDevice = (message, address) => {
+  const appName = message.appName ?? "app";
+  const deviceName = message.deviceName ?? "device";
+  const platform = typeof message.platform === "string" ? message.platform : null;
+  const candidates = Array.from(devices.entries()).filter(([, device]) =>
+    !device.stableId && !isConnected(device) && !device.redirected &&
+    device.appName === appName && device.deviceName === deviceName &&
+    (!platform || !device.platform || device.platform === platform));
+  if (!candidates.length) return null;
+  candidates.sort(([, a], [, b]) => {
+    const sameA = address && a.address === address ? 1 : 0;
+    const sameB = address && b.address === address ? 1 : 0;
+    if (sameA !== sameB) return sameB - sameA;
+    return (b.disconnectedAt ?? 0) - (a.disconnectedAt ?? 0);
+  });
+  return candidates[0][0];
+};
+
+const androidSerials = async () => {
+  if (!which("adb")) return [];
+  const result = await runCommand(["adb", "devices"]);
+  return new TextDecoder().decode(result.bytes).split("\n").slice(1)
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([serial, state]) => serial && state === "device" && /^[A-Za-z0-9._:-]+$/.test(serial))
+    .map(([serial]) => serial);
+};
+
+/**
+ * Why the app went away, looked up on the host after the socket closed.
+ *
+ * Emitted as its own `device.exit` event: the disconnect is reported the
+ * moment it happens, and the reason follows when the OS has written it.
+ */
+const probeExit = async (deviceId, device, { since, disconnectSeq }) => {
+  await sleep(EXIT_PROBE_DELAY_MS);
+  const platform = device.platform ?? null;
+  const appId = device.appId ?? (platform ? PROJECT_APP_IDS[platform] : null) ?? PROJECT_APP_IDS.android ?? PROJECT_APP_IDS.ios;
+  if (!appId) return null;
+  let exit = null;
+  if (platform !== "ios") {
+    const launched = launchedTargets.get(appId);
+    const serials = launched?.startsWith("adb:") ? [launched.slice(4)] : (await androidSerials()).slice(0, 4);
+    for (let attempt = 0; attempt < 2 && serials.length; attempt += 1) {
+      const answers = [];
+      for (const serial of serials) {
+        const answer = await probeAndroidExit({ serial, appId, since }, runCommand);
+        if (answer) answers.push(answer);
+      }
+      const recorded = answers.find((answer) => answer.source === "dumpsys activity exit-info");
+      // One device: its answer, even "still running". Several: only a
+      // record, because another phone's "still running" says nothing here
+      exit = recorded ?? (serials.length === 1 ? answers[0] ?? null : null);
+      // A record is the answer; an app already back needs no second look
+      if (recorded || isConnected(device)) break;
+      await sleep(EXIT_PROBE_RETRY_MS);
+    }
+  }
+  if (!exit && platform !== "android" && process.platform === "darwin") {
+    exit = findIosCrashReport({ appId, since });
+  }
+  if (!exit) return null;
+  // The same record twice is the previous death, not this one
+  const key = exit.pid && exit.at ? `${exit.pid}@${exit.at}` : null;
+  if (key && device.lastExitKey === key) return null;
+  if (key) device.lastExitKey = key;
+  const payload = { deviceId, disconnectSeq, ...exit };
+  emitHubEvent(deviceId, "device.exit", payload);
+  if (exit.reason && exit.reason !== "STILL_RUNNING") {
+    console.log(`[hub] ${device.deviceName}: the app exited (${exit.reason}${exit.description ? `, ${exit.description}` : ""})`);
+  }
+  return payload;
+};
+
+/** The reason attached to a disconnect: already on the bus, or still being
+ * looked up, for a bounded moment */
+const exitFor = async (device, disconnect) => {
+  if (!device || !disconnect) return null;
+  const recorded = device.history.find((event) =>
+    event.type === "device.exit" && event.payload?.disconnectSeq === disconnect.seq);
+  if (recorded) return recorded.payload;
+  if (device.exitProbe && device.exitProbe.seq === disconnect.seq) {
+    return (await Promise.race([device.exitProbe.promise.catch(() => null), sleep(EXIT_WAIT_MS).then(() => null)])) ?? null;
+  }
+  return null;
+};
+
+/**
+ * Events after a cursor, oldest first, from wherever they still are.
+ *
+ * Memory holds the last HISTORY_LIMIT_PER_DEVICE events of a device and
+ * the session file holds all of them. A cursor older than the memory
+ * window used to return only what memory had, as if the rest never
+ * happened, while the file sat on disk. It is read now, and an answer that
+ * still cannot reach the cursor says so with the first cursor it can.
+ */
+const readEventsAfter = async (device, after, { match, limit, prefilter = null }) => {
+  const memoryFirst = device.history[0]?.seq ?? ((device.lastSeq ?? 0) + 1);
+  let events = [];
+  let source = "memory";
+  let gap = null;
+  if (after + 1 < memoryFirst) {
+    const fromFile = await readSessionEvents(device.sessionFile, {
+      after, before: memoryFirst, prefilter, match, limit: limit + 1,
+    });
+    const fileFirst = device.sessionFirstSeq ?? 1;
+    if (fromFile.missing) {
+      gap = memoryFirst - 1;
+    } else {
+      source = "session-file+memory";
+      events = fromFile.events;
+      if (after + 1 < fileFirst) gap = fileFirst - 1;
+    }
+  }
+  if (events.length <= limit) {
+    for (const event of device.history) {
+      if (Number(event.seq ?? 0) <= after || !match(event)) continue;
+      events.push(event);
+      if (events.length > limit) break;
+    }
+  }
+  const hasMore = events.length > limit;
+  const page = events.slice(0, limit);
+  return {
+    events: page,
+    // Paging forward: the next call starts after the last event returned,
+    // so a burst larger than limit is read in pages instead of skipped
+    cursor: hasMore ? page[page.length - 1].seq : (device.lastSeq ?? 0),
+    hasMore,
+    source,
+    ...(device.sessionFile ? { sessionFile: device.sessionFile } : {}),
+    ...(gap !== null ? {
+      truncated: true,
+      firstAvailableCursor: gap,
+      note: `Events up to cursor ${gap} are no longer available (memory keeps ${HISTORY_LIMIT_PER_DEVICE} per device and the session file does not reach that far). Pass ${gap} to start at the oldest one still kept.`,
+    } : {}),
+  };
+};
+
+const optionalCursor = (value) => {
+  if (value === undefined || value === null || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? Math.floor(number) : null;
+};
+
+/** Other hubs on this machine, by the ports a hub falls back to */
+let peerCache = { at: 0, hubs: [] };
+const PEER_CACHE_MS = 15000;
+const canonicalDir = (path) => {
+  try { return resolve(String(path)); } catch { return null; }
+};
+const peerHubs = async () => {
+  if (Date.now() - peerCache.at < PEER_CACHE_MS) return peerCache.hubs;
+  const ports = Array.from({ length: LAST_FALLBACK_PORT - DEFAULT_PORT + 1 }, (_, step) => DEFAULT_PORT + step)
+    .filter((port) => port !== activePort);
+  const answers = await Promise.all(ports.map((port) => probeHub(port)));
+  const hubs = answers.filter((hub) => hub && canonicalDir(hub.directory) !== canonicalDir(PROJECT_ROOT));
+  peerCache = { at: Date.now(), hubs };
+  return hubs;
+};
+
+/**
+ * The other hub an app belongs to, when this one is not it.
+ *
+ * The app side has one default port. With two projects on one Mac, the
+ * second project's app reached the first project's hub, and the only way
+ * to give it back its own hub was remapping device port 8973, which took
+ * the phone away from the first project in the middle of a run. A hub that
+ * recognizes another project's app now sends it to that project's hub, on
+ * that hub's own port. Only a positive match moves an app: this project
+ * must NOT claim it, and exactly one other live hub must.
+ */
+const redirectTarget = async (hints) => {
+  if (!REDIRECT_ENABLED) return null;
+  const usable = hints.filter((hint) => typeof hint === "string" && hint);
+  if (!usable.length || identityMatches(PROJECT_IDENTITY, usable)) return null;
+  const owners = (await peerHubs()).filter((hub) => identityMatches(
+    [...hub.identity, hub.name, hub.directory ? basename(String(hub.directory)) : null].filter(Boolean),
+    usable,
+  ));
+  return owners.length === 1 ? owners[0] : null;
+};
+
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+/**
+ * Makes sure a USB device can reach the hub it is being sent to: a
+ * symmetric route (device N to host N), and only on devices that already
+ * reach THIS hub through adb reverse. repairAdbRoutes refuses to rewrite a
+ * route that belongs to someone else, so this never takes a port away.
+ */
+const ensurePeerRoute = async (port, address) => {
+  if (!address || !LOOPBACK.has(address)) return;
+  for (const serial of (await androidSerials()).slice(0, 4)) {
+    const listed = await runCommand(["adb", "-s", serial, "reverse", "--list"]);
+    const routes = parseReverseList(new TextDecoder().decode(listed.bytes));
+    if (!routes.some((route) => route.devicePort === activePort)) continue;
+    try {
+      await repairAdbRoutes({ target: `adb:${serial}`, ports: [port] }, runCommand, { hubPort: activePort });
+    } catch {
+      // the redirect still goes out; the app falls back if it cannot connect
+    }
+  }
+};
 
 // One recorder per hub: an agent records one flow at a time, and a
 // second concurrent recording would interleave two intents into one
@@ -656,10 +973,17 @@ const deviceSummary = ([id, device]) => ({
   id,
   appName: device.appName,
   deviceName: device.deviceName,
-  connected: device.ws.readyState === 1,
+  connected: isConnected(device),
+  stableId: Boolean(device.stableId),
+  platform: device.platform ?? null,
+  appId: device.appId ?? null,
   sessions: device.sessions ?? 1,
   eventCount: device.history.length,
   cursor: device.lastSeq ?? 0,
+  // The oldest event still in memory; older ones are read from sessionFile
+  firstCursor: device.history[0]?.seq ?? null,
+  sessionFile: device.sessionFile ?? null,
+  ...(isConnected(device) ? {} : { disconnectedAt: device.disconnectedAt ?? null }),
 });
 
 const eventsOfType = (device, types, limit = 100) => device.history
@@ -693,8 +1017,8 @@ const sendDeviceCommand = (deviceId, command, payload, timeoutOverride) => new P
 const MCP_TOOLS = [
   {
     name: "list_devices",
-    description: "Lists the React Native devices known to the hub and their connection state.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "Lists the React Native devices connected to the hub, with each one's cursor, oldest in-memory cursor and session file. Pass connectedOnly:false to include disconnected ones.",
+    inputSchema: { type: "object", properties: { connectedOnly: { type: "boolean", description: "Default true: only devices connected now" } }, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
   {
@@ -711,7 +1035,7 @@ const MCP_TOOLS = [
   },
   {
     name: "get_logs",
-    description: "Returns captured JavaScript console entries filtered by level, text and cursor.",
+    description: "Returns captured JavaScript console entries filtered by level and text. With since, pages forward from that cursor (oldest first, hasMore and the next cursor), reading the session file when the cursor is older than memory; without it, the most recent entries.",
     inputSchema: { type: "object", properties: { deviceId: { type: "string" }, level: { type: "string", enum: ["log", "info", "warn", "error", "debug"] }, contains: { type: "string" }, since: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 1000 } }, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
@@ -777,14 +1101,14 @@ const MCP_TOOLS = [
   },
   {
     name: "get_events_since",
-    description: "Returns device events after a cursor (monotonic seq). Poll with the returned cursor to follow network, console, crash, nav, screen.ready and ui.change without missing anything. Omit cursor for the most recent events.",
+    description: "Returns device events after a cursor (monotonic seq), oldest first, paging with hasMore and the returned cursor, so nothing is skipped; cursors older than memory are read from the session file. Covers network, console, crash, nav, screen.ready, ui.change and the hub's device.connected, device.disconnected and device.exit. Omit cursor for the most recent events.",
     inputSchema: { type: "object", properties: { deviceId: { type: "string" }, cursor: { type: "integer", minimum: 0 }, types: { type: "array", items: { type: "string" } }, limit: { type: "integer", minimum: 1, maximum: 1000 } }, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
   {
     name: "wait_for_event",
-    description: "Waits for a matching event. With since, first checks retained events after that cursor, so events emitted during the action are not missed. Without since, waits for future events only. type and payloadContains are substrings. Use assert network_response to check HTTP method and status.",
-    inputSchema: { type: "object", properties: { deviceId: { type: "string" }, type: { type: "string" }, payloadContains: { type: "string" }, since: { type: "integer", minimum: 0 }, timeoutMs: { type: "integer", minimum: 500, maximum: 120000 } }, additionalProperties: false },
+    description: "Waits for a matching event. With since, first checks retained events after that cursor, so events emitted during the action are not missed. Without since, waits for future events only. type and payloadContains are substrings. failOnDisconnect ends the wait as soon as the app goes away, with the exit reason when the OS gives one. For waits longer than 2 minutes, run `npx rn-devtools-hub wait` in a shell. Use assert network_response to check HTTP method and status.",
+    inputSchema: { type: "object", properties: { deviceId: { type: "string" }, type: { type: "string" }, payloadContains: { type: "string" }, since: { type: "integer", minimum: 0 }, timeoutMs: { type: "integer", minimum: 500, maximum: 120000 }, failOnDisconnect: { type: "boolean", description: "Stop with ok:false and the exit reason when the app disconnects" } }, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
   PROJECT_TOOL,
@@ -910,7 +1234,12 @@ const waitForAnyDeviceEvent = ({ type, timeoutMs, appName }) => new Promise((res
  * way ui_act refuses an ambiguous selector.
  */
 const pickDevice = (deviceId) => {
-  if (deviceId) return [String(deviceId), devices.get(String(deviceId))];
+  if (deviceId) {
+    // A stable id is accepted as given to init(): "abc" finds "s-abc"
+    const id = String(deviceId);
+    const resolved = devices.has(id) || !devices.has(`s-${id}`) ? id : `s-${id}`;
+    return [resolved, devices.get(resolved)];
+  }
   const connected = Array.from(devices.entries()).filter(([, d]) => d.ws.readyState === 1);
   if (connected.length > 1) {
     const list = connected
@@ -920,7 +1249,10 @@ const pickDevice = (deviceId) => {
       `${connected.length} devices are connected, so the target is ambiguous: pass deviceId. Connected: ${list}`
     );
   }
-  return connected[0] ?? Array.from(devices.entries())[0] ?? [];
+  if (connected[0]) return connected[0];
+  // Nothing connected: the device seen last, not the oldest ghost
+  return Array.from(devices.entries())
+    .sort(([, a], [, b]) => (b.connectedAt ?? 0) - (a.connectedAt ?? 0))[0] ?? [];
 };
 
 /** Bus position at the time of a tool call, for the Tools timeline. Never
@@ -965,10 +1297,18 @@ const handleMcpTool = async (name, args = {}) => {
     // An agent talking to a port has no other way to learn which project
     // this hub serves. With several apps on several ports, that is the
     // difference between reading the right project and another one.
+    pruneGhostDevices();
+    const all = Array.from(devices.entries());
+    const shown = args.connectedOnly === false ? all : all.filter(([, device]) => isConnected(device));
+    const hidden = all.length - shown.length;
     return {
-      project: { name: PROJECT_NAME, directory: PROJECT_ROOT, port: activePort },
+      project: { name: PROJECT_NAME, directory: PROJECT_ROOT, port: activePort, identity: PROJECT_IDENTITY },
       dashboard: currentDashboard(),
-      devices: Array.from(devices.entries()).map(deviceSummary),
+      devices: shown.map(deviceSummary),
+      ...(hidden ? {
+        disconnected: hidden,
+        note: `${hidden} disconnected device(s) not listed. Pass connectedOnly:false to see them, with their session files.`,
+      } : {}),
     };
   }
   if (name === "list_plugins") return pluginHost.describe();
@@ -1008,6 +1348,9 @@ const handleMcpTool = async (name, args = {}) => {
     if (PIXEL_TOOLS.has(name) && nativeResult?.__mcpImage) {
       return { ...nativeResult, ...pixelNote(nativeResult.__mcpImage) };
     }
+    if ((name === "launch_app" || name === "session_start") && nativeResult?.appId && nativeResult?.target) {
+      launchedTargets.set(nativeResult.appId, nativeResult.target);
+    }
     if (name === "session_start") return { ...nativeResult, dashboard: currentDashboard() };
     return nativeResult;
   }
@@ -1031,14 +1374,7 @@ const handleMcpTool = async (name, args = {}) => {
       // Build events join the device's own stream: that shared clock is
       // the entire reason for delegating the build from here
       emit: (type, payload) => {
-        const event = { id: 0, type, ts: Date.now(), payload };
-        if (buildDevice) {
-          event.seq = ++buildDevice.lastSeq;
-          buildDevice.history.push(event);
-          appendEvents(buildDevice.sessionFile, [event]);
-          notifyEventWaiters(buildDeviceId, [event]);
-        }
-        broadcastToDashboards({ kind: "events", deviceId: buildDeviceId ?? null, events: [event] });
+        emitHubEvent(buildDevice ? buildDeviceId : null, type, payload);
       },
     });
   }
@@ -1137,16 +1473,28 @@ const handleMcpTool = async (name, args = {}) => {
     return { device: deviceSummary([deviceId, device]), events: info };
   }
   if (name === "get_logs") {
-    const limit = Math.min(Number(args.limit ?? 100) || 100, 1000);
+    const limit = Math.max(1, Math.min(Number(args.limit ?? 100) || 100, 1000));
     const contains = String(args.contains ?? "").toLowerCase();
-    const logs = device.history.filter((event) => {
+    const match = (event) => {
       if (event.type !== "console") return false;
-      if (Number.isFinite(args.since) && Number(event.seq ?? 0) <= Number(args.since)) return false;
       if (args.level && event.payload?.level !== args.level) return false;
       if (!contains) return true;
       try { return JSON.stringify(event.payload ?? "").toLowerCase().includes(contains); } catch { return false; }
-    }).slice(-limit);
-    return { count: logs.length, logs, cursor: device.lastSeq ?? 0 };
+    };
+    const since = optionalCursor(args.since);
+    if (since === null) {
+      const logs = device.history.filter(match).slice(-limit);
+      return { count: logs.length, logs, cursor: device.lastSeq ?? 0, firstCursor: device.history[0]?.seq ?? null };
+    }
+    const page = await readEventsAfter(device, since, {
+      match,
+      limit,
+      // The payload is serialized the same way inside the line, so a line
+      // without the text cannot match: most lines are skipped unparsed
+      prefilter: (line) => line.includes('"type":"console"') && (!contains || line.toLowerCase().includes(contains)),
+    });
+    const { events: logs, ...rest } = page;
+    return { count: logs.length, logs, ...rest };
   }
   if (name === "get_recent_network") {
     const events = eventsOfType(device, ["network.request", "network.response", "network.error"], args.limit);
@@ -1441,23 +1789,30 @@ const handleMcpTool = async (name, args = {}) => {
   }
   if (name === "get_events_since") {
     const limit = Math.max(1, Math.min(Number(args.limit) || 200, 1000));
-    const types = Array.isArray(args.types) && args.types.length ? args.types : null;
-    let events = device.history;
-    if (Number.isFinite(Number(args.cursor))) {
-      const cursor = Number(args.cursor);
-      events = events.filter((event) => (event.seq ?? 0) > cursor);
+    const types = Array.isArray(args.types) && args.types.length ? args.types.map(String) : null;
+    const match = (event) => !types || types.some((t) => String(event.type).includes(t));
+    const cursor = optionalCursor(args.cursor);
+    if (cursor === null) {
+      const events = device.history.filter(match).slice(-limit);
+      return { cursor: device.lastSeq ?? 0, count: events.length, events, firstCursor: device.history[0]?.seq ?? null };
     }
-    if (types) events = events.filter((event) => types.some((t) => event.type.includes(t)));
-    events = events.slice(-limit);
-    return { cursor: device.lastSeq ?? 0, count: events.length, events };
+    const page = await readEventsAfter(device, cursor, {
+      match,
+      limit,
+      prefilter: types ? (line) => types.some((t) => line.includes(t)) : null,
+    });
+    const { events, cursor: next, ...rest } = page;
+    return { cursor: next, count: events.length, events, ...rest };
   }
   if (name === "wait_for_event") {
     const timeoutMs = Math.max(500, Math.min(Number(args.timeoutMs) || 30000, 120000));
     const typePattern = args.type ? String(args.type) : null;
     const payloadPattern = args.payloadContains ? String(args.payloadContains) : null;
     if (!typePattern && !payloadPattern) throw new Error("Pass at least type or payloadContains");
-    const match = (event) => {
-      if (Number.isInteger(args.since) && Number(event.seq ?? 0) <= args.since) return false;
+    const since = optionalCursor(args.since);
+    const failOnDisconnect = args.failOnDisconnect === true;
+    const after = (event) => since === null || Number(event.seq ?? 0) > since;
+    const matches = (event) => {
       if (typePattern && !String(event.type).includes(typePattern)) return false;
       if (payloadPattern) {
         try {
@@ -1466,25 +1821,57 @@ const handleMcpTool = async (name, args = {}) => {
       }
       return true;
     };
-    return await new Promise((resolve) => {
-      if (Number.isInteger(args.since)) {
-        const observed = device.history.find(match);
-        if (observed) {
-          resolve({ timedOut: false, cursor: device.lastSeq ?? 0, event: observed });
-          return;
-        }
+    const isDisconnect = (event) => failOnDisconnect && event.type === "device.disconnected" &&
+      event.payload?.deviceId === deviceId;
+    const match = (event) => after(event) && (matches(event) || isDisconnect(event));
+
+    /**
+     * A wait on an app that is gone cannot succeed, and before this it said
+     * so only when its timeout ran out: two minutes per call, on a run that
+     * had died an hour earlier. The answer carries the reason the OS gave.
+     */
+    const disconnected = async (event) => {
+      const exit = await exitFor(device, event);
+      return {
+        ok: false,
+        reason: "device-disconnected",
+        message: `The app disconnected before a matching event arrived${exit?.reason ? ` (${exit.reason})` : ""}.`,
+        hint: "Nothing more will come from this run. Relaunch the app (session_start), take a fresh cursor and wait again.",
+        disconnected: true,
+        timedOut: false,
+        cursor: device.lastSeq ?? 0,
+        event,
+        exit,
+      };
+    };
+
+    if (since !== null) {
+      const observed = (await readEventsAfter(device, since, { match, limit: 1 })).events[0];
+      if (observed) {
+        return isDisconnect(observed) && !matches(observed)
+          ? disconnected(observed)
+          : { timedOut: false, cursor: device.lastSeq ?? 0, event: observed };
       }
+    }
+    if (failOnDisconnect && !isConnected(device)) {
+      const last = [...device.history].reverse().find((event) => event.type === "device.disconnected") ?? null;
+      return disconnected(last);
+    }
+    const hit = await new Promise((resolve) => {
       const waiter = {
         deviceId,
         match,
-        resolve: (event) => resolve({ timedOut: false, cursor: device.lastSeq ?? 0, event }),
+        resolve,
         timer: setTimeout(() => {
           eventWaiters.delete(waiter);
-          resolve({ timedOut: true, cursor: device.lastSeq ?? 0, event: null });
+          resolve(null);
         }, timeoutMs),
       };
       eventWaiters.add(waiter);
     });
+    if (!hit) return { timedOut: true, cursor: device.lastSeq ?? 0, event: null };
+    if (isDisconnect(hit) && !matches(hit)) return disconnected(hit);
+    return { timedOut: false, cursor: device.lastSeq ?? 0, event: hit };
   }
   throw new Error(`Unknown MCP tool: ${name}`);
 };
@@ -1603,7 +1990,7 @@ const deviceListPayload = () =>
     appName: device.appName,
     deviceName: device.deviceName,
     connectedAt: device.connectedAt,
-    connected: device.ws.readyState === 1,
+    connected: isConnected(device),
     sessions: device.sessions ?? 1,
     eventCount: device.history.length,
   }));
@@ -1758,7 +2145,7 @@ const startServer = (port) => serve({
     if (!allowDeviceUpgrade(request.headers.get("origin"))) {
       return new Response("Forbidden origin", { status: 403 });
     }
-    if (bunServer.upgrade(request, { data: { role: null, deviceId: null } })) {
+    if (bunServer.upgrade(request, { data: { role: null, deviceId: null, address: bunServer.requestIP?.(request)?.address ?? null } })) {
       return undefined;
     }
     // Static dashboard
@@ -1783,35 +2170,53 @@ const startServer = (port) => serve({
       // --- Handshake ---
       if (message.kind === "hello") {
         if (message.role === "device") {
-          // Stable identifier: an app reload reconnects under the same
-          // entry (no ghost sessions, history preserved)
+          const address = ws.data.address ?? null;
+          const platform = typeof message.platform === "string" && message.platform ? message.platform : null;
+          const appId = typeof message.appId === "string" && /^[A-Za-z0-9._-]+$/.test(message.appId) ? message.appId : null;
+          // A stable id names the device outright. Without one, the same
+          // app on the same device coming back takes its previous entry
           const deviceId = message.stableId
             ? `s-${message.stableId}`
-            : `d${nextDeviceId++}`;
+            : reattachableDevice(message, address) ?? `d${nextDeviceId++}`;
           ws.data.role = "device";
           ws.data.deviceId = deviceId;
 
           const existing = devices.get(deviceId);
+          const wasDisconnectedAt = existing?.disconnectedAt ?? null;
           if (existing) {
-            // Close the old socket if still open
-            try { if (existing.ws !== ws) existing.ws.close(); } catch { /* already closed */ }
+            // The new socket becomes current BEFORE the old one is closed,
+            // so the old one's close is not mistaken for the app leaving
+            const previous = existing.ws;
             existing.ws = ws;
+            try { if (previous !== ws) previous.close(); } catch { /* already closed */ }
             existing.appName = message.appName ?? existing.appName;
             existing.deviceName = message.deviceName ?? existing.deviceName;
+            existing.platform = platform ?? existing.platform ?? null;
+            existing.appId = appId ?? existing.appId ?? null;
+            existing.address = address ?? existing.address ?? null;
             existing.connectedAt = Date.now();
+            existing.disconnectedAt = null;
+            existing.redirected = false;
             existing.sessions = (existing.sessions ?? 1) + 1;
-            // A reload is a new run: give it its own session file so an
-            // investigation reads one run rather than a merged blur
-            const reopened = openSession(PROJECT_ROOT, deviceId, {
-              appName: existing.appName,
-              deviceName: existing.deviceName,
-              startedAt: Date.now(),
-              run: existing.sessions,
-            });
-            existing.sessionFile = reopened?.file ?? existing.sessionFile ?? null;
-            existing.sessionId = reopened?.id ?? existing.sessionId ?? null;
-            pruneSessions(PROJECT_ROOT);
-            console.log(`[hub] device reconnected: ${existing.deviceName} (session ${existing.sessions})`);
+            /**
+             * One device, one session file per hub run. A restart used to
+             * open a new file, so an app Android killed mid-run left its
+             * run in two halves; the restart is now an event inside the
+             * file (device.disconnected, device.exit, device.connected),
+             * which is the part an investigation needs to see.
+             */
+            if (!existing.sessionFile || !existsSync(existing.sessionFile)) {
+              const reopened = openSession(PROJECT_ROOT, deviceId, {
+                appName: existing.appName,
+                deviceName: existing.deviceName,
+                startedAt: Date.now(),
+              });
+              existing.sessionFile = reopened?.file ?? null;
+              existing.sessionId = reopened?.id ?? null;
+              existing.sessionFirstSeq = (existing.lastSeq ?? 0) + 1;
+              pruneSessions(PROJECT_ROOT);
+            }
+            console.log(`[hub] device reconnected: ${existing.deviceName} (${deviceId}, connection ${existing.sessions})`);
           } else {
             const opened = openSession(PROJECT_ROOT, deviceId, {
               appName: message.appName ?? "app",
@@ -1820,19 +2225,64 @@ const startServer = (port) => serve({
             });
             devices.set(deviceId, {
               ws,
+              createdBy: ws,
               appName: message.appName ?? "app",
               deviceName: message.deviceName ?? "device",
+              stableId: message.stableId ? String(message.stableId) : null,
+              platform,
+              appId,
+              address,
               connectedAt: Date.now(),
+              disconnectedAt: null,
               sessions: 1,
               history: [],
               lastSeq: 0,
               sessionFile: opened?.file ?? null,
               sessionId: opened?.id ?? null,
+              sessionFirstSeq: 1,
             });
             pruneSessions(PROJECT_ROOT);
             console.log(`[hub] device connected: ${message.deviceName} (${deviceId})`);
           }
+          // After the lookup, so an app coming back after a long absence
+          // still finds its entry; the other ghosts go now
+          pruneGhostDevices();
+          const device = devices.get(deviceId);
+          emitHubEvent(deviceId, "device.connected", {
+            deviceId,
+            appName: device.appName,
+            deviceName: device.deviceName,
+            platform: device.platform ?? null,
+            appId: device.appId ?? null,
+            connection: device.sessions,
+            reconnect: Boolean(existing),
+            ...(wasDisconnectedAt ? { awayMs: Date.now() - wasDisconnectedAt } : {}),
+          });
           broadcastToDashboards({ kind: "devices", devices: deviceListPayload() });
+
+          // Only an SDK that announced it can follow a redirect is told
+          // anything: an older one would keep talking to a hub that had
+          // stopped listening to it
+          if (Array.isArray(message.features) && message.features.includes("redirect")) {
+            redirectTarget([message.appName, appId]).then(async (owner) => {
+              if (devices.get(deviceId)?.ws !== ws || ws.readyState !== 1) return;
+              if (!owner) {
+                ws.send(JSON.stringify({ kind: "welcome", deviceId, project: { name: PROJECT_NAME, port: activePort } }));
+                return;
+              }
+              await ensurePeerRoute(owner.port, address);
+              if (devices.get(deviceId)?.ws !== ws || ws.readyState !== 1) return;
+              ws.data.redirectedTo = owner.port;
+              ws.send(JSON.stringify({
+                kind: "redirect",
+                port: owner.port,
+                project: { name: owner.name, directory: owner.directory },
+              }));
+              console.log(`[hub] ${message.appName ?? "app"} belongs to ${owner.directory ?? owner.name} (port ${owner.port}): sent it there`);
+            }).catch(() => {
+              try { ws.send(JSON.stringify({ kind: "welcome", deviceId })); } catch { /* gone */ }
+            });
+          }
         } else if (message.role === "dashboard") {
           if (message.token !== HUB_TOKEN) {
             ws.close(1008, "Invalid hub token");
@@ -1872,15 +2322,12 @@ const startServer = (port) => serve({
         // get_events_since without missing or re-reading events
         device.lastSeq = device.lastSeq ?? 0;
         for (const event of others) event.seq = ++device.lastSeq;
-        device.history.push(...others);
         // The in-memory history stays capped for the dashboard; the file
         // is what makes an investigation possible hours later
+        pushHistory(device, others);
         appendEvents(device.sessionFile, others);
         notifyEventWaiters(ws.data.deviceId, others);
         if (frames.length) device.lastFrame = frames[frames.length - 1];
-        if (device.history.length > HISTORY_LIMIT_PER_DEVICE) {
-          device.history.splice(0, device.history.length - HISTORY_LIMIT_PER_DEVICE);
-        }
         broadcastToDashboards({
           kind: "events",
           deviceId: ws.data.deviceId,
@@ -1948,12 +2395,41 @@ const startServer = (port) => serve({
         dashboards.delete(ws);
         console.log("[hub] dashboard disconnected");
       } else if (ws.data.role === "device" && ws.data.deviceId) {
-        const device = devices.get(ws.data.deviceId);
-        if (device) {
-          console.log(`[hub] device disconnected: ${device.deviceName}`);
-          // Keep the history but mark as disconnected
+        const deviceId = ws.data.deviceId;
+        const device = devices.get(deviceId);
+        // A socket that was replaced by a newer one is not the app leaving
+        if (!device || device.ws !== ws) return;
+        device.disconnectedAt = Date.now();
+        if (ws.data.redirectedTo) {
+          // It went to its own project's hub. An entry this socket created
+          // is removed whole, session file included: it was never ours
+          if (device.createdBy === ws && (device.sessions ?? 1) === 1) {
+            devices.delete(deviceId);
+            try { if (device.sessionFile) unlinkSync(device.sessionFile); } catch { /* already gone */ }
+          } else {
+            device.redirected = true;
+          }
           broadcastToDashboards({ kind: "devices", devices: deviceListPayload() });
+          return;
         }
+        console.log(`[hub] device disconnected: ${device.deviceName} (${deviceId})`);
+        // The probe is registered before the event goes out, so a waiter
+        // woken by the event already finds the reason being looked up
+        const disconnectSeq = (device.lastSeq ?? 0) + 1;
+        device.exitProbe = {
+          seq: disconnectSeq,
+          promise: probeExit(deviceId, device, { since: device.connectedAt, disconnectSeq }).catch(() => null),
+        };
+        emitHubEvent(deviceId, "device.disconnected", {
+          deviceId,
+          appName: device.appName,
+          deviceName: device.deviceName,
+          connection: device.sessions ?? 1,
+          connectedForMs: Date.now() - (device.connectedAt ?? Date.now()),
+          lastCursor: disconnectSeq - 1,
+        });
+        // Keep the history but mark as disconnected
+        broadcastToDashboards({ kind: "devices", devices: deviceListPayload() });
       }
     },
   },

@@ -13,8 +13,10 @@
  * produce false mappings. list_targets is the source of truth.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { spawn, which } from "./runtime.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
@@ -103,26 +105,148 @@ const requireTool = (kind) => {
   }
 };
 
-/** Reinstalls adb reverse mappings after a USB transport reconnect. adb
+/** `adb reverse --list` prints one route per line, "UsbFfs tcp:8973 tcp:8974"
+ * or "(reverse) tcp:8081 tcp:8081": device port first, host port second */
+export const parseReverseList = (text) => {
+  const routes = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const match = /tcp:(\d+)\s+tcp:(\d+)\s*$/.exec(line.trim());
+    if (match) routes.push({ devicePort: Number(match[1]), hostPort: Number(match[2]) });
+  }
+  return routes;
+};
+
+/**
+ * The project of the hub listening on a host port, asked of that hub.
+ *
+ * list_devices names the project on every hub version that has a project
+ * at all, so an older hub on the same machine is still recognized.
+ */
+export const probeHub = async (port, fetchImpl = fetch) => {
+  try {
+    const response = await fetchImpl(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "whoami",
+        method: "tools/call",
+        params: { name: "list_devices", arguments: { connectedOnly: false } },
+      }),
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) return null;
+    const message = await response.json();
+    const project = JSON.parse(String(message?.result?.content?.[0]?.text)).project;
+    if (!project || typeof project !== "object") return null;
+    return {
+      port,
+      name: project.name ?? null,
+      directory: project.directory ?? null,
+      identity: Array.isArray(project.identity) ? project.identity : [],
+    };
+  } catch {
+    return null; // nothing there, not a hub, or an answer we cannot read
+  }
+};
+
+/** Whether anything accepts connections on a host port */
+export const isPortListening = (port, timeoutMs = 800) => new Promise((resolve) => {
+  const socket = createConnection({ host: "127.0.0.1", port });
+  const done = (value) => {
+    socket.destroy();
+    resolve(value);
+  };
+  socket.setTimeout(timeoutMs, () => done(false));
+  socket.once("connect", () => done(true));
+  socket.once("error", () => done(false));
+});
+
+/**
+ * Reinstalls adb reverse mappings after a USB transport reconnect. adb
  * forgets these mappings independently of the emulator process, so checking
- * them only once when Metro starts is insufficient. */
-export const repairAdbRoutes = async ({ target, ports }, runner = runCommand) => {
+ * them only once when Metro starts is insufficient.
+ *
+ * It reads the existing routes FIRST. Two hubs on one Mac share the phone,
+ * and a device port is a single slot: writing `tcp:8973 tcp:8973` over a
+ * route that sends device 8973 to another live hub takes the device away
+ * from that hub, and the other project loses its app in the middle of a run
+ * with nothing saying why. A route to something still listening is
+ * therefore left alone and reported with its owner; only a route to nothing
+ * is replaced, and `force` overrides the check when replacing it is the
+ * point.
+ */
+export const repairAdbRoutes = async ({ target, ports, force = false }, runner = runCommand, context = {}) => {
   const { kind, id } = await resolveTarget(target, "android");
   if (kind !== "adb") throw new Error("ADB routes require an Android target");
-  requireTool(kind);
+  // A caller-supplied runner (tests, a dry run) needs no binary on PATH
+  if (runner === runCommand) requireTool(kind);
   const unique = [...new Set((ports ?? []).map(Number))].filter(
     (port) => Number.isInteger(port) && port > 0 && port < 65536
   );
   if (!unique.length) throw new Error("Pass at least one valid TCP port");
+  const ownPort = Number(context.hubPort) || null;
+  const probe = context.probeHub ?? probeHub;
+  const listening = context.isPortListening ?? isPortListening;
+  const listed = await runner(["adb", "-s", id, "reverse", "--list"]);
+  const existing = listed.ok ? parseReverseList(textOf(listed)) : [];
+
   const routes = [];
   for (const port of unique) {
+    const current = existing.find((route) => route.devicePort === port);
+    let replaced = null;
+    if (current && current.hostPort !== port) {
+      const owner = current.hostPort === ownPort
+        ? { self: true }
+        : await probe(current.hostPort);
+      const busy = owner ? true : await listening(current.hostPort);
+      if (busy && !force) {
+        const who = owner?.self
+          ? "this hub"
+          : owner
+            ? `the hub of ${owner.directory ?? owner.name ?? "another project"}`
+            : "a process that is still listening";
+        routes.push({
+          port,
+          ok: false,
+          reason: "route-in-use",
+          route: `tcp:${port} -> tcp:${current.hostPort}`,
+          ...(owner && !owner.self ? { owner: { port: owner.port, project: owner.name, directory: owner.directory } } : {}),
+          hint: `Device port ${port} is routed to host port ${current.hostPort}, where ${who} is listening. ` +
+            "Rewriting it would take the device away from it. Point this app at its own hub port instead " +
+            `(EXPO_PUBLIC_RN_DEVTOOLS_PORT${ownPort ? `=${ownPort}` : ""}, then restart Metro), ` +
+            "or pass force:true if that route is no longer wanted.",
+        });
+        continue;
+      }
+      replaced = `tcp:${current.hostPort}`;
+    }
     const result = await runner(adbReverseArgv(id, port));
-    routes.push({ port, ok: result.ok, ...(result.ok ? {} : { error: result.error || textOf(result) }) });
+    routes.push({
+      port,
+      ok: result.ok,
+      ...(replaced ? { replaced } : {}),
+      ...(result.ok ? {} : { error: result.error || textOf(result) }),
+    });
   }
+
+  // A device port routed to THIS hub from another number is how the
+  // collision in the field started: it works for this app, and it is the
+  // other project's port. Say so; removing it is the user's call.
+  const warnings = ownPort
+    ? existing
+      .filter((route) => route.hostPort === ownPort && route.devicePort !== ownPort)
+      .map((route) =>
+        `Device port ${route.devicePort} is routed to this hub (host port ${ownPort}). An app that reaches this hub ` +
+        `that way holds device port ${route.devicePort}, which another hub may need. Point the app at port ${ownPort} ` +
+        `(EXPO_PUBLIC_RN_DEVTOOLS_PORT=${ownPort}) and remove the route: adb -s ${id} reverse --remove tcp:${route.devicePort}`)
+    : [];
+
   return {
     ok: routes.every((route) => route.ok),
     target: `adb:${id}`,
     routes,
+    ...(warnings.length ? { warnings } : {}),
   };
 };
 
@@ -868,8 +992,13 @@ export const sessionStart = async (args, { waitForEvent, projectRoot, hubPort })
     const repaired = await repairAdbRoutes({
       target,
       ports: [metroPort, hubPort, ...(args.adbPorts ?? [])],
+    }, runCommand, { hubPort });
+    steps.push({
+      step: "adb-routes",
+      ok: repaired.ok,
+      routes: repaired.routes,
+      ...(repaired.warnings ? { warnings: repaired.warnings } : {}),
     });
-    steps.push({ step: "adb-routes", ok: repaired.ok, routes: repaired.routes });
     // Android has no --initialUrl equivalent: build the dev-client deep
     // link, which needs the app scheme (exp+<slug> by default)
     const scheme = args.scheme || expoSchemeFromProject(projectRoot);
@@ -943,6 +1072,222 @@ export const uninstallApp = async ({ target, appId }) => {
     : await runCommand(["adb", "-s", id, "uninstall", app], 60000);
   if (!result.ok) fail(result, "uninstall");
   return { ok: true, target: `${kind}:${id}`, appId: app };
+};
+
+// ====================================================================
+// Files in the app's sandbox: push_file / pull_file
+// ====================================================================
+
+/**
+ * A path inside the app's data directory: relative, no "..", and only
+ * characters no shell reinterprets. That last part matters because the two
+ * adb transports disagree: `adb shell` parses its arguments with the device
+ * shell (quotes are needed and honored), `adb exec-out` passes them to the
+ * command as they are (a quote arrives as part of the file name). A path
+ * that needs no quoting is read the same way by both.
+ */
+const APP_PATH = /^[\w.@+/-]+$/;
+
+export const requireAppPath = (raw, label = "dest") => {
+  const value = String(raw ?? "").replace(/^\.\//, "");
+  const parts = value.split("/");
+  if (!value || value.startsWith("/") || !APP_PATH.test(value) || parts.some((part) => part === "" || part === "." || part === "..")) {
+    throw new Error(`${label} must be a path relative to the app's data directory, made of letters, digits and . _ - @ + /, such as files/models/encoder.onnx (got "${raw}")`);
+  }
+  return value;
+};
+
+export const md5File = (path) => new Promise((resolveHash, reject) => {
+  const hash = createHash("md5");
+  createReadStream(path)
+    .on("data", (chunk) => hash.update(chunk))
+    .on("end", () => resolveHash(hash.digest("hex")))
+    .on("error", reject);
+});
+
+const requireMd5 = (raw) => {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const value = String(raw).trim().toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(value)) throw new Error(`md5 must be 32 hexadecimal characters (got "${raw}")`);
+  return value;
+};
+
+const localPath = (raw, projectRoot) => {
+  const value = String(raw ?? "");
+  if (!value) throw new Error("A local path is required");
+  return isAbsolute(value) ? value : resolve(projectRoot ?? process.cwd(), value);
+};
+
+/** 15 minutes, the ceiling for a transfer: a 140 MB model pack over USB 2
+ * takes about a minute, and a stalled cable should still end the call */
+const TRANSFER_TIMEOUT_MS = 15 * 60 * 1000;
+
+const md5Of = (text) => /^([0-9a-f]{32})\b/i.exec(String(text ?? "").trim())?.[1]?.toLowerCase() ?? null;
+
+/** run-as only works on debuggable builds, and its refusal is the first
+ * thing to check: pushing 140 MB to learn it afterwards is a minute lost */
+const androidDataDir = async (id, app) => {
+  const probe = await runCommand(["adb", "-s", id, "shell", "run-as", app, "pwd"], 10000);
+  const output = `${textOf(probe)} ${probe.error}`.trim();
+  if (!probe.ok || !output.startsWith("/") || /not debuggable|unknown package|run-as:/i.test(output)) {
+    throw new Error(
+      `run-as ${app} failed: ${output || "unknown error"}. The app's private files are only reachable on a debuggable build (a development build, not a store or release build), installed on this device.`
+    );
+  }
+  return output.split("\n")[0].trim();
+};
+
+const simulatorDataDir = async (id, app) => {
+  const container = await runCommand(appContainerArgv(id, app));
+  const path = textOf(container);
+  if (!container.ok || !path.startsWith("/")) {
+    throw new Error(`simctl get_app_container failed: ${container.error || "unknown error"}. Is ${app} installed on this simulator?`);
+  }
+  return path;
+};
+
+const insideContainer = (container, relative) => {
+  const full = resolve(container, relative);
+  if (!full.startsWith(container + sep)) throw new Error(`Path escapes the app container: ${relative}`);
+  return full;
+};
+
+const IOS_DEVICE_HINT =
+  "iOS devices are not a target here. On a device, use: xcrun devicectl device copy to --device <udid> " +
+  "--domain-type appDataContainer --domain-identifier <bundleId> --source <file> --destination <path>";
+
+/** Same targets as every native tool, with the way out for the one kind
+ * that is not one: a physical iPhone */
+const resolveFileTarget = async (target) => {
+  if (target && !/^(sim|adb):/.test(String(target))) {
+    throw new Error(`Invalid target "${target}": use "sim:<udid>" or "adb:<serial>" from list_targets. ${IOS_DEVICE_HINT}`);
+  }
+  return resolveTarget(target);
+};
+
+/**
+ * Copies a local file into the app's private data directory and proves it
+ * arrived whole.
+ *
+ * Android: adb push to /data/local/tmp, then `run-as <app> cp` into the
+ * app's directory (the app's uid can read the shell's temp file, the shell
+ * cannot write into the app's directory), then `run-as <app> md5sum`. iOS
+ * simulator: the app's data container is a host folder, so it is a copy.
+ */
+export const pushFile = async ({ target, appId, source, dest, md5, projectRoot }) => {
+  const { kind, id } = await resolveFileTarget(target);
+  requireTool(kind);
+  const app = requireAppId(appId);
+  const relative = requireAppPath(dest, "dest");
+  const file = localPath(source, projectRoot);
+  let stats;
+  try {
+    stats = statSync(file);
+  } catch {
+    throw new Error(`No such file: ${file}`);
+  }
+  if (!stats.isFile()) throw new Error(`Not a file: ${file} (push one file per call)`);
+  const expected = requireMd5(md5);
+  const localMd5 = await md5File(file);
+  if (expected && expected !== localMd5) {
+    throw new Error(`The source does not match the md5 given (${expected}), it is ${localMd5}: nothing was copied`);
+  }
+  const startedAt = Date.now();
+
+  if (kind === "sim") {
+    const container = await simulatorDataDir(id, app);
+    const full = insideContainer(container, relative);
+    mkdirSync(dirname(full), { recursive: true });
+    copyFileSync(file, full);
+    const actual = await md5File(full);
+    return {
+      ok: actual === localMd5,
+      ...(actual === localMd5 ? {} : { reason: "md5-mismatch" }),
+      target: `sim:${id}`, appId: app, source: file, dest: relative, path: full,
+      sizeBytes: stats.size, md5: { expected: localMd5, actual, verified: actual === localMd5 },
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const dataDir = await androidDataDir(id, app);
+  const temp = `/data/local/tmp/rn-devtools-${Date.now().toString(36)}-${basename(file).replace(/[^\w.-]/g, "_")}`;
+  try {
+    const pushed = await runCommand(["adb", "-s", id, "push", file, temp], TRANSFER_TIMEOUT_MS);
+    if (!pushed.ok) fail(pushed, "adb push");
+    const folder = relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : null;
+    if (folder) {
+      const made = await runCommand(["adb", "-s", id, "shell", "run-as", app, "mkdir", "-p", shellQuote(folder)], 10000);
+      if (!made.ok) fail(made, `run-as ${app} mkdir`);
+    }
+    const copied = await runCommand(["adb", "-s", id, "shell", "run-as", app, "cp", shellQuote(temp), shellQuote(relative)], TRANSFER_TIMEOUT_MS);
+    if (!copied.ok || /cp:|denied/i.test(`${textOf(copied)} ${copied.error}`)) fail(copied, `run-as ${app} cp`);
+    const summed = await runCommand(["adb", "-s", id, "shell", "run-as", app, "md5sum", shellQuote(relative)], 120000);
+    const actual = md5Of(textOf(summed));
+    return {
+      ok: actual === localMd5,
+      ...(actual === localMd5 ? {} : { reason: "md5-mismatch" }),
+      target: `adb:${id}`, appId: app, source: file, dest: relative, path: `${dataDir}/${relative}`,
+      sizeBytes: stats.size, md5: { expected: localMd5, actual, verified: actual === localMd5 },
+      durationMs: Date.now() - startedAt,
+    };
+  } finally {
+    await runCommand(["adb", "-s", id, "shell", "rm", "-f", shellQuote(temp)], 10000);
+  }
+};
+
+/**
+ * Copies a file out of the app's private data directory, the other half of
+ * a test that writes results on the device. The md5 is taken on the device
+ * BEFORE the transfer and compared with the local copy.
+ */
+export const pullFile = async ({ target, appId, source, dest, md5, overwrite = false, projectRoot }) => {
+  const { kind, id } = await resolveFileTarget(target);
+  requireTool(kind);
+  const app = requireAppId(appId);
+  const relative = requireAppPath(source, "source");
+  const file = localPath(dest, projectRoot);
+  if (existsSync(file) && overwrite !== true) {
+    throw new Error(`${file} already exists: pass overwrite:true to replace it`);
+  }
+  const expected = requireMd5(md5);
+  const startedAt = Date.now();
+  let remoteMd5;
+  let path;
+
+  if (kind === "sim") {
+    const container = await simulatorDataDir(id, app);
+    path = insideContainer(container, relative);
+    if (!existsSync(path)) throw new Error(`No such file in the app container: ${relative}`);
+    remoteMd5 = await md5File(path);
+    mkdirSync(dirname(file), { recursive: true });
+    copyFileSync(path, file);
+  } else {
+    const dataDir = await androidDataDir(id, app);
+    path = `${dataDir}/${relative}`;
+    const summed = await runCommand(["adb", "-s", id, "shell", "run-as", app, "md5sum", shellQuote(relative)], 120000);
+    remoteMd5 = md5Of(textOf(summed));
+    if (!remoteMd5) {
+      throw new Error(`Cannot read ${relative} in ${app}'s data directory: ${textOf(summed) || summed.error || "no such file"}`);
+    }
+    // exec-out, not shell: shell turns \n into \r\n on older devices and
+    // corrupts anything binary. exec-out does not parse quotes, so the path
+    // goes unquoted, which APP_PATH makes safe
+    const read = await runCommand(["adb", "-s", id, "exec-out", "run-as", app, "cat", relative], TRANSFER_TIMEOUT_MS);
+    if (!read.ok) fail(read, `run-as ${app} cat`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, read.bytes);
+  }
+
+  const actual = await md5File(file);
+  const verified = actual === remoteMd5 && (!expected || expected === actual);
+  return {
+    ok: verified,
+    ...(verified ? {} : { reason: expected && expected !== actual ? "md5-unexpected" : "md5-mismatch" }),
+    target: `${kind}:${id}`, appId: app, source: relative, path, dest: file,
+    sizeBytes: statSync(file).size,
+    md5: { device: remoteMd5, local: actual, ...(expected ? { expected } : {}), verified },
+    durationMs: Date.now() - startedAt,
+  };
 };
 
 // ====================================================================
@@ -1067,8 +1412,8 @@ export const NATIVE_TOOLS = [
   },
   {
     name: "repair_adb_routes",
-    description: "Restores adb reverse mappings lost after an emulator or USB reconnection. Defaults to Metro 8081 and the current Hub port. Omit target only when exactly one Android target is ready.",
-    inputSchema: { type: "object", properties: { ...targetProp, ports: { type: "array", minItems: 1, items: { type: "integer", minimum: 1, maximum: 65535 } } }, additionalProperties: false },
+    description: "Restores adb reverse mappings lost after an emulator or USB reconnection, always symmetric (device N to host N). Defaults to Metro 8081 and the current Hub port. Reads the existing routes first: a device port routed to another live hub or listening process is left alone and reported with its owner, so one hub never takes the phone away from another (force:true overrides). Omit target only when exactly one Android target is ready.",
+    inputSchema: { type: "object", properties: { ...targetProp, ports: { type: "array", minItems: 1, items: { type: "integer", minimum: 1, maximum: 65535 } }, force: { type: "boolean", description: "Overwrite a route that points at another listening port" } }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
   {
@@ -1168,6 +1513,18 @@ export const NATIVE_TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
+    name: "push_file",
+    description: "Copies a local file into the app's private data directory and checks its md5 after the copy, in one call (100 MB is fine). dest is relative to that directory, e.g. files/models/encoder.onnx. Android needs a debuggable build (adb push, then run-as cp); iOS simulators copy into the app's data container.",
+    inputSchema: { type: "object", required: ["appId", "source", "dest"], properties: { ...targetProp, appId: { type: "string" }, source: { type: "string", description: "Local file, absolute or relative to the project root" }, dest: { type: "string", description: "Path relative to the app's data directory" }, md5: { type: "string", description: "Expected md5 of the source; nothing is copied when it does not match" } }, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  {
+    name: "pull_file",
+    description: "Copies a file out of the app's private data directory to this machine, with the md5 taken on the device and compared with the local copy. source is relative to the app's data directory.",
+    inputSchema: { type: "object", required: ["appId", "source", "dest"], properties: { ...targetProp, appId: { type: "string" }, source: { type: "string", description: "Path relative to the app's data directory" }, dest: { type: "string", description: "Local file, absolute or relative to the project root" }, md5: { type: "string" }, overwrite: { type: "boolean" } }, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
     name: "set_orientation",
     description: "Rotates the device. Android only: iOS simulators expose no scriptable rotation, and that limit is reported rather than faked.",
     inputSchema: { type: "object", required: ["orientation"], properties: { ...targetProp, orientation: { type: "string", enum: ["portrait", "landscape", "portrait-upside-down", "landscape-left"] } }, additionalProperties: false },
@@ -1205,7 +1562,7 @@ export const handleNativeTool = async (name, args, helpers) => {
     case "repair_adb_routes": return repairAdbRoutes({
       ...args,
       ports: args.ports ?? [8081, helpers?.hubPort],
-    });
+    }, runCommand, { hubPort: helpers?.hubPort });
     case "set_permission": return setPermission(args);
     case "launch_app": return launchApp(args);
     case "terminate_app": return terminateApp(args);
@@ -1227,6 +1584,8 @@ export const handleNativeTool = async (name, args, helpers) => {
     case "start_screen_recording": return startScreenRecording(args);
     case "stop_screen_recording": return stopScreenRecording(args);
     case "session_start": return sessionStart(args, helpers);
+    case "push_file": return pushFile({ ...args, projectRoot: helpers?.projectRoot });
+    case "pull_file": return pullFile({ ...args, projectRoot: helpers?.projectRoot });
     default: return undefined;
   }
 };

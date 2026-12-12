@@ -120,7 +120,10 @@ without walking any screen at all.
 | Did anything break that has no pixel? | `assert` kind `network_ok`, `no_console_error`, `no_crash` |
 | How many did it render? | `assert` kind `count`, with `equals`, `min` or `max` |
 | What happened after my action? | `get_events_since`, `wait_for_event` |
-| What did JavaScript log? | `get_logs` |
+| What did JavaScript log? | `get_logs` (with `since`, pages back through the whole run) |
+| Wait for something that takes longer than 2 minutes | `npx rn-devtools-hub wait --contains <text> --fail-on-disconnect` in a background shell |
+| Did the app die, and why? | `wait_for_event` with `failOnDisconnect`, the `device.exit` event |
+| Put test data inside the app | `push_file` (and `pull_file` for results) |
 | Did I break the layout? | `snapshot_baseline` then `compare_snapshot` |
 | Does this component render correctly? | `render_component` |
 | Why did it fail an hour ago? | `export_session` |
@@ -323,7 +326,12 @@ for `devtools.emitRaw(type, payload)` directly.
   fragile. `set_permission` before launching removes most dialogs
   entirely, and `ui_act` with `scrollBy` or `scrollToEnd` moves a list
   without coordinates.
-- Do not poll in a loop. `wait_for_event` blocks properly.
+- Do not poll in a loop. `wait_for_event` blocks properly, and for a run
+  longer than two minutes `npx rn-devtools-hub wait` blocks in a shell
+  with no model turn at all.
+- Do not remap a device port to another host port (`adb reverse tcp:8973
+  tcp:8974`) to reach a second hub: it takes the phone away from the
+  first project. Point the app at its own hub's port instead.
 - Do not pass `includeHidden: true` to make a selector match. It usually
   means you are targeting the screen the user just left.
 - Do not read `get_ui_tree` in full when you want one element. `query_ui`

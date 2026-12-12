@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 import { runInit } from "../src/cli/init.mjs";
 import { runStdioBridge } from "../src/cli/stdio.mjs";
 import { runFlowCommand } from "../src/cli/run-flow.mjs";
+import { runWaitCommand } from "../src/cli/wait.mjs";
+import { runFileCommand } from "../src/cli/files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [command, ...rest] = process.argv.slice(2);
@@ -31,6 +33,24 @@ if (command === "--help" || command === "-h" || command === "help") {
       --force                      Regenerate the glue file if it exists
       --port <number>              Hub port to write into the glue (default 8973)
 
+    npx rn-devtools-hub wait       Block until the app emits a matching event
+      --type <text>                Event type contains this (console, network...)
+      --contains <text>            Payload contains this ("[Batch] done")
+      --device <id|stableId>       Required when several apps are connected
+      --timeout <seconds>          Default 3600
+      --since <cursor>             Start after this cursor (default: now)
+      --fail-on-disconnect         Stop when the app goes away, with the reason
+                                   Exit: 0 match, 2 timeout, 3 disconnected
+
+    npx rn-devtools-hub push <file> <dest> --app <appId>
+                                   Copy a file into the app's data directory,
+                                   md5 checked (Android debuggable builds,
+                                   iOS simulators). dest is relative to it.
+    npx rn-devtools-hub pull <path> <file> --app <appId> [--overwrite]
+                                   Copy a file out of the app's data directory
+      --target <sim:udid|adb:serial>  Needed when several devices are booted
+      --md5 <hex>                  Expected md5
+
   Options for the hub:
     --port <number>                Listen on this port, and fail if it is taken.
                                    Without it the hub takes 8973, or the next
@@ -38,6 +58,8 @@ if (command === "--help" || command === "-h" || command === "help") {
 
   Environment:
     RN_DEVTOOLS_TOKEN              Pin the dashboard token (default: random)
+    RN_DEVTOOLS_REDIRECT=off       Keep every app on this hub, even one another
+                                   running hub recognizes as its own
     EXPO_PUBLIC_RN_DEVTOOLS_PORT   Read by the app: the port it connects to.
                                    Set it when the hub is not on 8973, and
                                    restart Metro so it is inlined.
@@ -62,6 +84,24 @@ if (command === "mcp") {
     process.exit(0);
   } catch (error) {
     console.error(`rn-devtools-hub mcp: ${error?.message ?? error}`);
+    process.exit(1);
+  }
+}
+
+if (command === "wait") {
+  try {
+    process.exit(await runWaitCommand(rest));
+  } catch (error) {
+    console.error(`rn-devtools-hub wait: ${error?.message ?? error}`);
+    process.exit(1);
+  }
+}
+
+if (command === "push" || command === "pull") {
+  try {
+    process.exit(await runFileCommand(command, rest));
+  } catch (error) {
+    console.error(`rn-devtools-hub ${command}: ${error?.message ?? error}`);
     process.exit(1);
   }
 }

@@ -41,7 +41,12 @@ Known pitfalls:
   sets one variable, or regenerates its glue with
   `init --force --port <n>`: an existing glue file keeps the port it was
   written with. An explicit `--port` still fails hard when it is taken:
-  that port was asked for by name.
+  that port was asked for by name. An app on a current SDK that reaches
+  the wrong project's hub is sent to its own (the hub matches its appName
+  or bundle id against the other running hubs' projects), and
+  `repair_adb_routes` never rewrites a device port routed to another live
+  hub: never map device 8973 to host 8974 by hand, it takes the phone
+  away from the first project.
 - For AI agents: add `devtools.attachUiAutomation()` to the glue file and
   call `devtools.markScreenReady()` when a screen has its data. This
   enables the get_ui_tree / query_ui / ui_act / wait_for_event MCP tools.
@@ -62,8 +67,11 @@ Known pitfalls:
   ```
 - The hub runs on Bun or on Node 20+, whichever is present. The SDK
   itself needs nothing.
-- `stableId` in init() prevents ghost sessions on every reload:
-  use a stable device identifier.
+- `stableId` in init() names the device outright. Without it, the hub
+  gives a restarted app its previous id back when the same app on the
+  same device reconnects, so a stable id is a bonus, not a requirement.
+  Two identical phones without one keep separate entries only while both
+  are connected.
 
 ## If you are working on this repo
 
@@ -221,7 +229,8 @@ only). Tools:
   difference: changed ratio, bounding box, the component owning that
   region with its source, and what the bus recorded since the baseline.
 - Sessions and flows: list_sessions, export_session (one correlated
-  timeline, markdown pastes into an issue), start_recording,
+  timeline, markdown pastes into an issue; keeps the last 20,000 events
+  and says so when the session holds more), start_recording,
   stop_recording, export_flow (actions paired with the consequences they
   caused; format:"mcp" returns the calls to replay it).
 - Accessibility: get_accessibility_tree (what the OS exposes; Android via
@@ -254,12 +263,24 @@ only). Tools:
   .rn-devtools/plugins.json, are read once at startup (configure, then
   RESTART the hub) and are never returned. The rn-devtools-release skill
   ships with the plugin and teaches the release loop. See docs/plugins.md.
-- Event flow: get_events_since (cursor-based polling without missing
-  events), wait_for_event (blocks until a matching event, e.g.
-  `screen.ready` after `devtools.markScreenReady()` or a
-  `network.response`; replaces every sleep).
+- Event flow: get_events_since (cursor-based, pages forward with hasMore,
+  reads the session file for cursors older than the 3000 events kept in
+  memory), get_logs (same paging with `since`), wait_for_event (blocks
+  until a matching event, e.g. `screen.ready` after
+  `devtools.markScreenReady()` or a `network.response`; replaces every
+  sleep; `failOnDisconnect` ends it when the app goes away). The hub puts
+  `device.connected`, `device.disconnected` and `device.exit` (the reason:
+  Android exit-info, iOS simulator crash report) on the same bus.
+  list_devices lists connected devices with their session file
+  (`connectedOnly:false` for all). For a wait longer than two minutes, run
+  `npx rn-devtools-hub wait --contains <text> --fail-on-disconnect` in a
+  background shell: exit 0 match, 2 timeout, 3 disconnected.
 - Native adapter (host-side simctl/adb; targets come from list_targets and
   are `sim:<udid>` / `adb:<serial>`, distinct from the JS deviceId):
+  repair_adb_routes (symmetric routes only; leaves a port routed to
+  another live hub alone and names it), push_file and pull_file (the
+  app's private data directory, md5 checked; Android debuggable builds
+  and iOS simulators; also `npx rn-devtools-hub push|pull`),
   set_permission (pre-grant so popups never appear; iOS cannot pre-grant
   notifications or camera), launch_app (zero-dialog dev-client launch:
   `--initialUrl` on iOS, explicit component on Android, and

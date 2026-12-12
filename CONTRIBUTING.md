@@ -151,6 +151,21 @@ which publishes only when the commits since the last tag contain a `feat`,
 a `fix` or a `BREAKING CHANGE`. Merges that are purely docs, chore or CI
 publish nothing.
 
+npm accepts the publish through trusted publishing: GitHub vouches for
+`release.yml` and npm hands back a token for this package alone, so there
+is no secret to expire. An owner of the package sets it up once:
+
+```bash
+npm trust github rn-devtools-hub --repo rn-devtools-hub/rn-devtools-hub \
+  --file release.yml --allow-publish
+```
+
+Until then the workflow falls back to the `NPM_TOKEN` secret. Before
+release-it runs, `scripts/check-npm-publish.mjs` checks that one of the
+two works, so a missing setup or an expired token stops the release before
+anything is versioned, tagged or published, with both fixes in the log.
+Rerun the workflow once one of them is in place.
+
 To force a release (or pick the increment yourself):
 
 ```bash

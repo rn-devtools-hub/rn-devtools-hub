@@ -2,6 +2,15 @@
 
 Generated automatically from conventional commits.
 
+## [0.23.0](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.22.0...v0.23.0) (2026-12-14)
+
+### Features
+
+* **cli:** wait for an event from a shell ([9dc0af6](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/9dc0af60e91b1bcf24b624f3441b9554b0f76f2e)), closes [#66](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/66)
+* **hub:** keep long runs whole across restarts, kills and a second hub ([ae0ace9](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/ae0ace96ff7697540fdd1dd43467a1cfbb94174b)), closes [#65](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/65) [#67](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/67) [#68](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/68) [#70](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/70) [#65](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/65) [#67](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/67) [#68](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/68) [#70](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/70)
+* **native:** push and pull files in the app's sandbox ([79952df](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/79952df45667c9e91ad3fb898bb54d93ab00c89d)), closes [#69](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/69)
+* **sdk:** follow a hub's redirect and announce what identifies the app ([29e43c6](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/29e43c66d2562774e665e3201a9eb905a5f5a693)), closes [#65](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/65) [#68](https://github.com/rn-devtools-hub/rn-devtools-hub/issues/68)
+
 ## [0.22.0](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.21.0...v0.22.0) (2026-09-05)
 
 ### Features

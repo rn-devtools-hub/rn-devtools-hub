@@ -7,7 +7,13 @@ const modulePromise = import("../server/benchmark-pilot.mjs") as Promise<{
   buildPilotPlan: (manifest: unknown) => { manifestSha256: string; attempts: AttemptPlan[] };
   exactMcNemar: (hubOnly: number, controlOnly: number) => number;
   analyzePilot: (manifest: unknown, rows: AttemptResult[]) => Analysis;
+  buildAdmissionOrder: (candidates: unknown) => AdmissionOrder;
 }>;
+
+type AdmissionOrder = {
+  candidatesSha256: string;
+  order: Array<{ rank: number; sha: string; expectedHubHelp: boolean }>;
+};
 
 type AttemptPlan = { attemptId: string; bugId: string; repetition: number; arm: "hub" | "control" };
 type AttemptResult = {
@@ -113,5 +119,64 @@ describe("bug-fix benchmark pilot", async () => {
     const duplicated = plan.attempts.map((attempt) => row(attempt.attemptId));
     duplicated.push(row(plan.attempts[0].attemptId));
     expect(() => analyzePilot(input, duplicated)).toThrow(/duplicate attempt/);
+  });
+});
+
+const sha = (n: number) => n.toString(16).padStart(40, "0");
+const candidates = (seed = "drand-round-randomness") => ({
+  format: "rn-devtools-bugfix-pilot-candidates",
+  version: 1,
+  frozenAt: "2026-12-13T12:00:00Z",
+  seed,
+  reference: { repository: "https://example.test/app.git", revision: "b".repeat(40) },
+  candidates: Array.from({ length: 10 }, (_, i) => ({
+    sha: sha(i + 1),
+    subject: `Fix ${i + 1}`,
+    category: i < 7 ? "state" : "visual",
+    expectedHubHelp: i < 7,
+  })),
+  excluded: [{ sha: sha(99), subject: "Upgrade a dependency", reason: "dependency bump" }],
+});
+
+describe("bug-fix pilot: candidate admission order", async () => {
+  const { buildAdmissionOrder } = await modulePromise;
+
+  it("draws the same order from the same public seed, and another from another seed", () => {
+    const first = buildAdmissionOrder(candidates());
+    const again = buildAdmissionOrder(candidates());
+    expect(again).toEqual(first);
+    expect(first.order.map((entry) => entry.rank)).toEqual(Array.from({ length: 10 }, (_, i) => i + 1));
+    expect(new Set(first.order.map((entry) => entry.sha)).size).toBe(10);
+    expect(first.candidatesSha256).toMatch(/^[a-f0-9]{64}$/);
+    const other = buildAdmissionOrder(candidates("another-round"));
+    expect(other.order.map((entry) => entry.sha)).not.toEqual(first.order.map((entry) => entry.sha));
+  });
+
+  it("refuses a commit listed both as a candidate and as an exclusion", () => {
+    const doc = candidates();
+    doc.excluded.push({ sha: sha(3), subject: "Fix 3", reason: "changed my mind" });
+    expect(() => buildAdmissionOrder(doc)).toThrow(/listed twice/);
+  });
+
+  it("refuses a pool that cannot supply two negative controls or six expected-help bugs", () => {
+    const noControls = candidates();
+    noControls.candidates = noControls.candidates.map((entry) => ({ ...entry, expectedHubHelp: true }));
+    expect(() => buildAdmissionOrder(noControls)).toThrow(/2 negative controls/);
+    const tooFew = candidates();
+    tooFew.candidates = tooFew.candidates.slice(4);
+    expect(() => buildAdmissionOrder(tooFew)).toThrow(/at least 6/);
+  });
+
+  it("accepts a real commit subject that says replace, unlike a templated field", () => {
+    const doc = candidates();
+    doc.candidates[0].subject = "Mobile: Editor: Fix search/replace UI is partially offscreen";
+    expect(() => buildAdmissionOrder(doc)).not.toThrow();
+  });
+
+  it("refuses an exclusion without a reason and a seed still templated", () => {
+    const noReason = candidates();
+    noReason.excluded[0].reason = "";
+    expect(() => buildAdmissionOrder(noReason)).toThrow(/reason/);
+    expect(() => buildAdmissionOrder(candidates("REPLACE_WITH_SEED"))).toThrow(/placeholder/);
   });
 });

@@ -275,6 +275,11 @@ only). Tools:
   (`connectedOnly:false` for all). For a wait longer than two minutes, run
   `npx rn-devtools-hub wait --contains <text> --fail-on-disconnect` in a
   background shell: exit 0 match, 2 timeout, 3 disconnected.
+- Web preview (start_web_preview, get_web_preview, stop_web_preview): the
+  app from Metro's web bundle in a headless Chrome playing a phone, attached
+  to the hub as a device; its target is `web:<device>` and the screenshot,
+  tap, swipe, open_url, appearance, location and orientation tools accept
+  it. Native modules answer with stand-ins listed in `simulated`.
 - Native adapter (host-side simctl/adb; targets come from list_targets and
   are `sim:<udid>` / `adb:<serial>`, distinct from the JS deviceId):
   repair_adb_routes (symmetric routes only; leaves a port routed to

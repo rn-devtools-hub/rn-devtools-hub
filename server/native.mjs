@@ -18,6 +18,7 @@ import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, st
 import { createConnection } from "node:net";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { spawn, which } from "./runtime.mjs";
+import { WEB_PREVIEW_TOOLS, WEB_NATIVE_HANDLERS, handleWebPreviewTool, isWebTarget, listWebPreviews } from "./webpreview.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 const APP_ID = /^[A-Za-z0-9._-]+$/;
@@ -314,13 +315,15 @@ export const listTargets = async () => {
       }
     } catch { /* unreadable simctl output */ }
   }
+  // Web previews are targets too: same screenshot, tap and swipe tools
+  targets.push(...listWebPreviews());
   return {
     simctlAvailable: simctlAvailable(),
     adbAvailable: adbAvailable(),
     targets,
     hint: targets.some((t) => t.state === "ready")
       ? null
-      : "No booted target: boot a simulator (boot_device) or start an emulator/device",
+      : "No booted target: boot a simulator (boot_device), start an emulator/device, or run the app in a web preview (start_web_preview) when neither is available",
   };
 };
 
@@ -328,7 +331,7 @@ export const listTargets = async () => {
 const resolveTarget = async (raw, platform = null) => {
   if (raw) return parseTarget(raw);
   const { targets } = await listTargets();
-  const ready = targets.filter((t) => t.state === "ready" &&
+  const ready = targets.filter((t) => t.state === "ready" && t.platform !== "web" &&
     (!platform || t.platform === platform));
   if (ready.length === 1) return parseTarget(ready[0].target);
   throw new Error(ready.length === 0
@@ -1401,7 +1404,7 @@ export const stopScreenRecording = async ({ target }) => {
 // MCP tool definitions + dispatcher
 // ====================================================================
 
-const targetProp = { target: { type: "string", description: "sim:<udid> or adb:<serial> from list_targets; omitted = the single booted target" } };
+const targetProp = { target: { type: "string", description: "sim:<udid>, adb:<serial> or web:<device> from list_targets; omitted = the single booted target" } };
 
 export const NATIVE_TOOLS = [
   {
@@ -1410,6 +1413,7 @@ export const NATIVE_TOOLS = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
+  ...WEB_PREVIEW_TOOLS,
   {
     name: "repair_adb_routes",
     description: "Restores adb reverse mappings lost after an emulator or USB reconnection, always symmetric (device N to host N). Defaults to Metro 8081 and the current Hub port. Reads the existing routes first: a device port routed to another live hub or listening process is left alone and reported with its owner, so one hub never takes the phone away from another (force:true overrides). Omit target only when exactly one Android target is ready.",
@@ -1556,7 +1560,26 @@ export const NATIVE_TOOLS = [
   },
 ];
 
+/**
+ * The web target an omitted `target` means: the single running preview,
+ * and only when no simulator or device is ready, so adding a preview
+ * never changes where an existing agent loop's taps land.
+ */
+const implicitWebTarget = async () => {
+  const { targets } = await listTargets();
+  const web = targets.filter((t) => t.platform === "web");
+  const native = targets.filter((t) => t.platform !== "web" && t.state === "ready");
+  return web.length === 1 && native.length === 0 ? web[0].target : null;
+};
+
 export const handleNativeTool = async (name, args, helpers) => {
+  if (WEB_PREVIEW_TOOLS.some((tool) => tool.name === name)) {
+    return handleWebPreviewTool(name, args, helpers);
+  }
+  if (WEB_NATIVE_HANDLERS[name]) {
+    const target = args?.target ?? await implicitWebTarget();
+    if (isWebTarget(target)) return WEB_NATIVE_HANDLERS[name]({ ...args, target });
+  }
   switch (name) {
     case "list_targets": return listTargets();
     case "repair_adb_routes": return repairAdbRoutes({

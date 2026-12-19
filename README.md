@@ -174,7 +174,7 @@ declared vendor endpoints.
 | Tools | What the agents do with this hub: calls per tool, failures with their message, empty answers and why, context bytes returned (pixels counted separately, because a session spending most of its context on screenshots is a session verifying the expensive way), selectors used, and the loop replayed against the app's own events |
 | Plugins | The services around the app: App Store Connect and Google Play, what each one is configured with, whether it may change a release, and every host it will contact |
 | Design | Icon, splash, fonts, sounds, identity (read from app.json and the assets) |
-| Mirror | Live app screen (needs react-native-view-shot in the app), full Android via adb (tap, swipe, keyboard, Wi-Fi), iOS simulator via xcrun |
+| Mirror | Live app screen (needs react-native-view-shot in the app), full Android via adb (tap, swipe, keyboard, Wi-Fi), iOS simulator via xcrun, and a web preview of the app with no build and no simulator |
 
 The Overview panel opens with the project context: what the project declares,
 what the app actually runs, and whatever the two disagree on. A stale native
@@ -184,6 +184,13 @@ you start reading code.
 Plus: multi-device with merged sessions, bug report export in Markdown (ready
 for a GitHub issue), real-time capability badges, and a local MCP server to
 drive everything from Claude, Cursor or any MCP client.
+
+No disk space for a build, or no simulator at hand? The web preview runs the
+app from Metro's web bundle in a headless browser that plays a phone (size,
+safe areas, touch), attaches it to the hub like a device and streams it to the
+Mirror panel. The UI tree, selectors, `ui_act`, logs, crashes and network all
+work on it. Native modules answer with stand-ins, so the camera, push and payments do
+not behave as on a phone: see [the web preview](docs/integration.md#web-preview).
 
 See [Hubflow scenarios](docs/hubflow.md) to record an exploration, save it
 as a runtime regression test, replay it in CI and inspect its selected success or
@@ -288,6 +295,7 @@ libraries. All the recipes are in
 
 - `devtools.attachAxios(instance, "api")`: any axios instance
 - `devtools.wrapFetch(fetch, "uploads")`: any fetch-based client
+- `devtools.attachXhr(XMLHttpRequest, "xhr")`: every XMLHttpRequest, axios in a browser included
 - `devtools.emit(type, payload)`: feed any panel
 - `devtools.onCommand(name, handler)`: respond to the dashboard (e.g. SQLite)
 - `devtools.registerAction({name, label, danger, requiresNative}, handler)`
@@ -311,6 +319,7 @@ project:
 | Enriched device info | `expo-device`, `expo-application`, `expo-network` | `dependencies` |
 | Full Android mirror | `adb` on the dev machine (not in the app) | system tool |
 | iOS simulator mirror | Xcode command line tools (dev machine) | system tool |
+| Web preview (no build, no simulator) | `react-native-web` and `react-dom` in the app, Chrome, Edge, Brave or Chromium on the dev machine | `dependencies` (Expo templates include them) |
 
 ## Security
 

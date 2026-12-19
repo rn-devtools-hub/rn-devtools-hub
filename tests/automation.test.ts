@@ -563,6 +563,69 @@ describe("performAct", () => {
     expect(submitted).toHaveLength(1);
   });
 
+  // React Native's press handlers and react-native-web's both call
+  // stopPropagation; a bare object crashed them instead of pressing
+  it("gives a press handler an event it can stop", async () => {
+    let stopped = false;
+    const tree = rootOf({
+      type: Composite,
+      props: { onPress: (event: { stopPropagation: () => void }) => { event.stopPropagation(); stopped = true; } },
+      children: [{ type: "RCTText", text: "Continuer" }],
+    });
+    const [target] = queryFibers(tree, { by: "text", value: "Continuer" });
+    await performAct(target, { action: "tap" });
+    expect(stopped).toBe(true);
+  });
+
+  describe("in a browser (react-native-web)", () => {
+    class FakeEvent { constructor(public type: string, public init: Record<string, unknown> = {}) {} }
+    const view = { Event: FakeEvent, KeyboardEvent: FakeEvent };
+
+    /** A DOM input whose value setter lives on the prototype, as in a browser */
+    class FakeInput {
+      tagName = "INPUT";
+      ownerDocument = { defaultView: view };
+      events: FakeEvent[] = [];
+      private current = "";
+      get value(): string { return this.current; }
+      set value(text: string) { this.current = text; }
+      dispatchEvent(event: FakeEvent): boolean { this.events.push(event); return true; }
+    }
+
+    it("clicks the element of a DOM onClick handler", async () => {
+      let clicks = 0;
+      const element = { click: () => { clicks += 1; }, dispatchEvent: () => true };
+      const handler = () => { throw new Error("the handler must be reached through the DOM"); };
+      const tree = rootOf({ type: "div", props: { onClick: handler }, stateNode: element, children: [{ type: "RCTText", text: "Se connecter" }] });
+      const [target] = queryFibers(tree, { by: "text", value: "Se connecter" });
+      const outcome = await performAct(target, { action: "tap" });
+      expect(clicks).toBe(1);
+      expect(outcome.extra).toMatchObject({ via: "dom-click" });
+    });
+
+    it("types into the DOM input the way a keystroke does", async () => {
+      const element = new FakeInput();
+      const onChange = () => { throw new Error("a React Native event would crash a DOM onChange"); };
+      const tree = rootOf({ type: "input", props: { placeholder: "Email ou téléphone", onChange }, stateNode: element });
+      const [target] = queryFibers(tree, { by: "placeholder", value: "Email ou téléphone" });
+      const outcome = await performAct(target, { action: "type", text: "client@test.com", clear: true });
+      expect(element.value).toBe("client@test.com");
+      expect(element.events.filter((e) => e.type === "input")).toHaveLength(2);
+      expect(element.events.every((e) => e.init.bubbles === true)).toBe(true);
+      expect(outcome.extra).toMatchObject({ via: "dom-input" });
+    });
+
+    it("submits a DOM input with the Enter key", async () => {
+      const element = new FakeInput();
+      const onSubmitEditing = () => { throw new Error("react-native-web submits from the Enter key"); };
+      const tree = rootOf({ type: "input", props: { placeholder: "Code", onSubmitEditing }, stateNode: element });
+      const [target] = queryFibers(tree, { by: "placeholder", value: "Code" });
+      const outcome = await performAct(target, { action: "submit" });
+      expect(element.events.map((e) => `${e.type}:${e.init.key}`)).toEqual(["keydown:Enter", "keyup:Enter"]);
+      expect(outcome.detail).toBe("submitted (Enter key)");
+    });
+  });
+
   it("fails with a clear error when no handler exists", async () => {
     const tree = rootOf({ type: "RCTView", props: { testID: "static" } });
     const [target] = queryFibers(tree, { by: "testID", value: "static" });

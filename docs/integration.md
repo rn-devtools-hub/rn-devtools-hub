@@ -86,6 +86,7 @@ reachable (check your firewall if the device never appears in the selector).
 | Full Android mirror (tap, swipe, wheel, keyboard) | adb (platform-tools) | USB debugging enabled | Android |
 | adb over Wi-Fi | adb (platform-tools) | Wireless debugging (Android 11+) or one-time `adb tcpip` | Android |
 | iOS Simulator mirror | macOS + Xcode CLT, booted simulator | n/a (simulator) | macOS only |
+| Web preview | Chrome, Edge, Brave or Chromium; Node 22+ or Bun | none (no phone) | macOS, Linux, Windows |
 
 ## Automatic setup (recommended)
 
@@ -175,6 +176,10 @@ devtools.attachAxios(axios, "axios-global");
 // Any fetch-based client (S3 uploads, expo/fetch...):
 import { fetch as expoFetch } from "expo/fetch";
 export const trackedFetch = devtools.wrapFetch(expoFetch, "uploads");
+
+// Every XMLHttpRequest of a browser runtime (axios on the web), without
+// the axios instance. The web preview does this on its own:
+devtools.attachXhr(globalThis.XMLHttpRequest, "xhr");
 ```
 
 Credentials are redacted before leaving the device, headers and BODIES
@@ -355,6 +360,63 @@ setInterval(async () => {
   });
 }, 15000);
 ```
+
+## Web preview: the app with no build {#web-preview}
+
+When there is no room for a build, or no simulator at hand, the hub can run
+the app in a headless browser that plays a phone. It is react-native-web
+underneath, wired to the same tools as a device: the React fiber tree,
+selectors, `ui_act`, logs, crashes and the Mirror panel.
+
+Requirements:
+
+- `react-native-web` and `react-dom` in the app (Expo templates include them),
+  and Metro running (`npx expo start`).
+- Chrome, Edge, Brave or Chromium on the dev machine. Set `RN_DEVTOOLS_CHROME`
+  to the executable when it lives somewhere unusual.
+- Node 22+ or Bun for the hub (the browser is driven over the DevTools
+  protocol with the built-in WebSocket client).
+
+Start it from the dashboard (Mirror panel, "Web preview") or from an agent:
+
+```
+start_web_preview { device: "iphone-15" }
+  -> { target: "web:iphone-15", appConnected: true, deviceId: "s-web-preview-iphone-15" }
+```
+
+Devices: `iphone-15` (default), `iphone-15-pro-max`, `iphone-se`, `pixel-8`,
+`ipad-air`. Each has its own browser profile under
+`.rn-devtools/web-preview/<device>`, so a login survives a restart.
+
+What it gives you:
+
+- The app attaches to the hub as a device named `Web preview (iPhone 15)`.
+  The hub injects the SDK when the app does not start it itself, so
+  `get_ui_tree`, `query_ui`, `ui_act`, `assert`, logs, crash reporting and the
+  Network panel (fetch and XMLHttpRequest, which is what axios uses in a
+  browser) work even on an app with no glue file.
+- The native tools accept the target `web:<device>`: `screenshot_native`,
+  `tap_native` and `swipe_native` (in points), `open_url` (a deep link opens as
+  a path of the web app), `set_appearance`, `set_location`, `set_orientation`.
+- `Alert.alert` is drawn in the page in the style of the phone, and each
+  button runs its `onPress`. `get_web_preview` lists the open dialog with the
+  center of each button, for `tap_native`.
+
+What it does not do:
+
+- It is not the native renderer. Layout comes from react-native-web and a
+  browser, so a native-only behaviour (a list's `scrollToIndex` on a
+  horizontal pager, a native view with no web half) can differ. Check a
+  release candidate on a device.
+- Native modules answer with stand-ins: methods named `*Async` resolve to
+  `null`, others return `null`, permissions are granted and listeners return
+  a subscription. Secure storage is kept in the page's localStorage. The
+  camera gets a fake stream. `get_web_preview` lists every simulated call in
+  `simulated`, so a screen that relies on one is easy to spot.
+- `react-native-webview` renders as an iframe.
+- A tap lands on the field it touches the way a finger does on a phone: a
+  `Keyboard.dismiss` wrapped around a form does not take the focus away from
+  the field that was just tapped.
 
 ## MCP: drive the app from an AI agent {#mcp}
 

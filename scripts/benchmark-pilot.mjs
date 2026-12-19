@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { analyzePilot, buildPilotPlan } from "../server/benchmark-pilot.mjs";
+import { analyzePilot, buildAdmissionOrder, buildPilotPlan } from "../server/benchmark-pilot.mjs";
 
 const readJson = (path) => JSON.parse(readFileSync(path, "utf-8"));
 const readJsonLines = (path) => readFileSync(path, "utf-8")
@@ -14,13 +14,16 @@ const readJsonLines = (path) => readFileSync(path, "utf-8")
 const [command, manifestPath, resultsPath] = process.argv.slice(2);
 
 try {
-  if (command === "plan" && manifestPath) {
+  if (command === "candidates" && manifestPath) {
+    process.stdout.write(`${JSON.stringify(buildAdmissionOrder(readJson(manifestPath)), null, 2)}\n`);
+  } else if (command === "plan" && manifestPath) {
     process.stdout.write(`${JSON.stringify(buildPilotPlan(readJson(manifestPath)), null, 2)}\n`);
   } else if (command === "analyze" && manifestPath && resultsPath) {
     process.stdout.write(`${JSON.stringify(analyzePilot(readJson(manifestPath), readJsonLines(resultsPath)), null, 2)}\n`);
   } else {
     throw new Error(
-      "Usage: node scripts/benchmark-pilot.mjs plan <manifest.json>\n"
+      "Usage: node scripts/benchmark-pilot.mjs candidates <candidates.json>\n"
+      + "   or: node scripts/benchmark-pilot.mjs plan <manifest.json>\n"
       + "   or: node scripts/benchmark-pilot.mjs analyze <manifest.json> <attempts.jsonl>"
     );
   }

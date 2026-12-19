@@ -18,6 +18,7 @@ import { basename, dirname, join, resolve, sep, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve, spawn, which } from "./runtime.mjs";
 import { NATIVE_TOOLS, handleNativeTool, runCommand, listTargets, getNativeLogs, screenshotNative, parseReverseList, probeHub, repairAdbRoutes } from "./native.mjs";
+import { DEFAULT_WEB_DEVICE, isWebTarget, serveWebPreviewSdk, startWebPreview, stopWebPreview, webMirrorFrame, webMirrorInput, webMirrorSources } from "./webpreview.mjs";
 import { probeAndroidExit, findIosCrashReport } from "./exit-reason.mjs";
 import { PROJECT_TOOL, projectContext } from "./project.mjs";
 import { A11Y_TOOLS, parseAndroidA11y, parseIosA11y, crossCheck } from "./a11y.mjs";
@@ -899,15 +900,29 @@ const listMirrorSources = async (quick = false) => {
     } catch { /* unreadable simctl output */ }
   }
 
+  // Web previews: in-memory screencast frames, so they are polled faster
+  sources.push(...webMirrorSources());
+
   return {
     adbAvailable: !!adbPath,
     simctlAvailable,
     sources,
     hint: mirrorHint(sources, adbPath, simctlAvailable),
+    webPreview: { defaultDevice: DEFAULT_WEB_DEVICE },
   };
 };
 
 const captureMirrorFrame = async (sourceId) => {
+  if (isWebTarget(sourceId)) {
+    try {
+      const frame = await webMirrorFrame(sourceId);
+      return new Response(frame.bytes, {
+        headers: { "Content-Type": frame.mimeType, "Cache-Control": "no-store" },
+      });
+    } catch (error) {
+      return jsonResponse({ error: error.message }, 502);
+    }
+  }
   const [kind, id] = String(sourceId ?? "").split(":");
   if (!id || !SAFE_ID.test(id)) return new Response("Invalid source", { status: 400 });
 
@@ -926,6 +941,13 @@ const captureMirrorFrame = async (sourceId) => {
 };
 
 const sendMirrorInput = async (body) => {
+  if (isWebTarget(body?.source)) {
+    try {
+      return jsonResponse(await webMirrorInput(body));
+    } catch (error) {
+      return jsonResponse({ error: error.message }, 400);
+    }
+  }
   const [kind, id] = String(body?.source ?? "").split(":");
   if (kind !== "adb" || !id || !SAFE_ID.test(id)) {
     return jsonResponse({ error: "Touch injection is only available on Android (adb)" }, 400);
@@ -1206,12 +1228,17 @@ const pluginHost = await createPluginHost({
 });
 
 // Waits for an event from ANY device: session_start launches the app
-// and needs its first hello/app.info without knowing its deviceId yet
-const waitForAnyDeviceEvent = ({ type, timeoutMs, appName }) => new Promise((resolve) => {
+// and needs its first hello/app.info without knowing its deviceId yet.
+// deviceName narrows it to one device: a web preview waits for ITS page,
+// not for a phone that happens to reconnect meanwhile.
+const waitForAnyDeviceEvent = ({ type, timeoutMs, appName, deviceName }) => new Promise((resolve) => {
   const waiter = {
     deviceId: null,
     match: (event, deviceId) => {
       if (!String(event.type).includes(String(type))) return false;
+      if (deviceName && devices.get(deviceId)?.deviceName !== deviceName && event.payload?.deviceName !== deviceName) {
+        return false;
+      }
       if (!appName) return true;
       return devices.get(deviceId)?.appName === appName || event.payload?.appName === appName;
     },
@@ -2004,6 +2031,11 @@ const startServer = (port) => serve({
   async fetch(request, bunServer) {
     const url = new URL(request.url);
     if (url.pathname === "/mcp") return handleMcpRequest(request, bunServer);
+    // The SDK's own code, for the web preview page (no token: the page
+    // cannot know it, and these are the npm package's public files)
+    if (url.pathname.startsWith("/web-preview/sdk/") && request.method === "GET") {
+      return serveWebPreviewSdk(url.pathname);
+    }
 
     // Dashboard data and actions are protected by the hub token
     if (url.pathname === "/flows" || url.pathname.startsWith("/flows/") || url.pathname.startsWith("/design/") || url.pathname.startsWith("/mirror/") || url.pathname.startsWith("/native/") || url.pathname.startsWith("/project/") || url.pathname.startsWith("/tools/") || url.pathname.startsWith("/plugins/")) {
@@ -2131,6 +2163,23 @@ const startServer = (port) => serve({
         }
       }
       if (url.pathname === "/mirror/frame") return captureMirrorFrame(url.searchParams.get("source"));
+      // The dashboard's "Web preview" button: same code path as the MCP tool
+      if (url.pathname === "/mirror/web-preview" && request.method === "POST") {
+        let body = {};
+        try { body = await request.json(); } catch { /* defaults */ }
+        try {
+          const result = body.stop
+            ? await stopWebPreview({ target: body.target })
+            : await startWebPreview({ device: body.device, url: body.url, waitMs: 0 }, {
+              projectRoot: PROJECT_ROOT,
+              hubPort: activePort,
+              waitForApp: waitForAnyDeviceEvent,
+            });
+          return jsonResponse(result);
+        } catch (error) {
+          return jsonResponse({ error: error.message }, 400);
+        }
+      }
       if (url.pathname === "/mirror/input" && request.method === "POST") {
         try {
           return await sendMirrorInput(await request.json());

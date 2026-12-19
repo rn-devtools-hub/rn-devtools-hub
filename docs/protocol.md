@@ -155,13 +155,14 @@ given: no autocapitalize interference. This is runtime-level automation
 
 The hub also exposes OS-level tools that shell out to `xcrun simctl`
 and `adb` on the host machine (validated argv arrays, no shell). They
-take a `target` (`sim:<udid>` or `adb:<serial>`, from `list_targets`),
+take a `target` (`sim:<udid>`, `adb:<serial>` or `web:<device>`, from `list_targets`),
 which is deliberately distinct from the JS `deviceId`: the runtime
 cannot know which simulator it runs on.
 
 | Tool | Role |
 | --- | --- |
-| `list_targets` | booted simulators and adb devices with their state |
+| `list_targets` | booted simulators and adb devices with their state, then running web previews |
+| `start_web_preview` / `get_web_preview` / `stop_web_preview` | the app from Metro's web bundle in a headless browser playing a phone; target `web:<device>` (see the integration guide) |
 | `repair_adb_routes` | restore adb reverse mappings after a USB or emulator reconnection, always symmetric; a device port routed to another live hub or listening process is left alone and reported with its owner (`force` overrides) |
 | `push_file` / `pull_file` | copy a file into or out of the app's private data directory, md5 checked: `adb push` then `run-as cp` on a debuggable Android build, the app's data container on an iOS simulator |
 | `set_permission` | pre-grant/revoke permissions so popups never appear (iOS cannot pre-grant notifications or camera) |

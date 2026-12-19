@@ -11,6 +11,8 @@
  * react-native-web, a release bundle) instead of throwing.
  */
 
+import { isBrowserRuntime, readWebPreview } from "./webPreview";
+
 export interface RendererInfo {
   version: string | null;
   rendererPackageName: string | null;
@@ -172,7 +174,7 @@ export const collectRuntimeContext = (): RuntimeContext => {
     bridgeless: !!global.RN$Bridgeless,
     turboModules: typeof global.__turboModuleProxy === "function",
     dev: typeof global.__DEV__ === "boolean" ? global.__DEV__ : null,
-    platform: platformOf(constants),
+    platform: platformOf(constants) ?? (readWebPreview() || isBrowserRuntime() ? "web" : null),
     osVersion: osVersionOf(constants),
     reactNativeVersion: formatVersion(constants?.reactNativeVersion),
     renderers: readRenderers(),
@@ -224,7 +226,10 @@ const readAppId = (platform: string | null): string | null => {
  */
 export const readAppIdentity = (): { platform: string | null; appId: string | null } => {
   try {
-    const platform = platformOf(readPlatformConstants());
+    // A browser page has no PlatformConstants: it is the web, whatever
+    // phone a preview makes it look like
+    const platform = platformOf(readPlatformConstants()) ??
+      (readWebPreview() || isBrowserRuntime() ? "web" : null);
     return { platform, appId: readAppId(platform) };
   } catch {
     return { platform: null, appId: null };

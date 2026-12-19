@@ -9,6 +9,12 @@ const requiredString = (value, path) => {
   if (/REPLACE/i.test(value)) fail(`${path} still contains a template placeholder`);
   return value;
 };
+// Free text quoted from elsewhere (commit subjects, reasons) may contain
+// any word, "replace" included, so only emptiness is checked there
+const nonEmptyString = (value, path) => {
+  if (typeof value !== "string" || !value.trim()) fail(`${path} must be a non-empty string`);
+  return value;
+};
 const requiredInteger = (value, path, min = 0) => {
   if (!Number.isInteger(value) || value < min) fail(`${path} must be an integer >= ${min}`);
   return value;
@@ -86,6 +92,87 @@ export const buildPilotPlan = (input) => {
     manifestSha256: createHash("sha256").update(JSON.stringify(manifest)).digest("hex"),
     seed: manifest.seed,
     attempts,
+  };
+};
+
+export const CANDIDATES_FORMAT = `${PILOT_FORMAT}-candidates`;
+const FULL_SHA = /^[a-f0-9]{40}$/i;
+
+/**
+ * The candidate list is frozen before anyone looks at what the hub shows
+ * for any bug: every fix commit the harvest found is either a candidate,
+ * with its category and whether the hub is expected to help, or an
+ * exclusion with its reason. Nothing is left out silently.
+ */
+export const validatePilotCandidates = (doc) => {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) fail("candidates must be an object");
+  if (doc.format !== CANDIDATES_FORMAT || doc.version !== PILOT_VERSION) {
+    fail(`candidates must use ${CANDIDATES_FORMAT} version ${PILOT_VERSION}`);
+  }
+  requiredString(doc.frozenAt, "frozenAt");
+  if (!Number.isFinite(Date.parse(doc.frozenAt))) fail("frozenAt must be an ISO timestamp");
+  requiredString(doc.seed, "seed");
+  requiredString(doc.reference?.repository, "reference.repository");
+  if (!FULL_SHA.test(requiredString(doc.reference?.revision, "reference.revision"))) {
+    fail("reference.revision must be a full commit SHA");
+  }
+  if (!Array.isArray(doc.candidates) || !Array.isArray(doc.excluded)) {
+    fail("candidates and excluded must both be arrays");
+  }
+  const seen = new Set();
+  const checkCommit = (entry, path) => {
+    const sha = requiredString(entry?.sha, `${path}.sha`);
+    if (!FULL_SHA.test(sha)) fail(`${path}.sha must be a full commit SHA`);
+    if (seen.has(sha.toLowerCase())) fail(`${path}.sha ${sha} is listed twice`);
+    seen.add(sha.toLowerCase());
+    nonEmptyString(entry.subject, `${path}.subject`);
+  };
+  let expected = 0;
+  let controls = 0;
+  doc.candidates.forEach((entry, index) => {
+    const path = `candidates[${index}]`;
+    checkCommit(entry, path);
+    requiredString(entry.category, `${path}.category`);
+    if (typeof entry.expectedHubHelp !== "boolean") fail(`${path}.expectedHubHelp must be boolean`);
+    if (entry.expectedHubHelp) expected += 1;
+    else controls += 1;
+  });
+  doc.excluded.forEach((entry, index) => {
+    const path = `excluded[${index}]`;
+    checkCommit(entry, path);
+    nonEmptyString(entry.reason, `${path}.reason`);
+  });
+  if (expected < 6) fail("candidates must offer at least 6 bugs with expectedHubHelp:true");
+  if (controls < 2) fail("candidates must offer at least 2 negative controls with expectedHubHelp:false");
+  return doc;
+};
+
+/**
+ * The order in which candidates are tried for admission, drawn from the
+ * public seed so nobody chooses it. Admission takes, in this order, the
+ * first six expected-help candidates and the first two negative controls
+ * that pass every dynamic check; whoever runs the checks cannot skip one.
+ */
+export const buildAdmissionOrder = (input) => {
+  const doc = validatePilotCandidates(input);
+  const ranked = doc.candidates
+    .map((entry) => ({ entry, key: hashUnit(`${doc.seed}:candidate:${entry.sha.toLowerCase()}`) }))
+    .sort((a, b) => a.key - b.key || a.entry.sha.localeCompare(b.entry.sha));
+  return {
+    format: `${PILOT_FORMAT}-admission-order`,
+    version: PILOT_VERSION,
+    candidatesSha256: createHash("sha256").update(JSON.stringify(doc)).digest("hex"),
+    seed: doc.seed,
+    rule: "Try candidates in rank order. Admit the first 6 with expectedHubHelp true and the first 2 with "
+      + "expectedHubHelp false that pass every dynamic check; record every candidate tried, admitted or not, "
+      + "with the check it failed.",
+    order: ranked.map(({ entry }, index) => ({
+      rank: index + 1,
+      sha: entry.sha,
+      subject: entry.subject,
+      category: entry.category,
+      expectedHubHelp: entry.expectedHubHelp,
+    })),
   };
 };
 

@@ -1,0 +1,310 @@
+{
+  "format": "rn-devtools-bugfix-pilot-admission-order",
+  "version": 1,
+  "candidatesSha256": "bd6aa21e9207d5fb6e64e1326c1a6c62ad59785e2bafb4e10d473eca5b4a3d32",
+  "seed": "d637bd06e915b28867d608676cff2d344bfb348753f6f3d9df669b643918dd53",
+  "rule": "Try candidates in rank order. Admit the first 6 with expectedHubHelp true and the first 2 with expectedHubHelp false that pass every dynamic check; record every candidate tried, admitted or not, with the check it failed.",
+  "order": [
+    {
+      "rank": 1,
+      "sha": "150f6c9a3f9a9473daa35cd6d10790660ce7483b",
+      "subject": "Android: Fix `react-native-vector-icons` error when opening a note (#13975)",
+      "category": "platform-specific",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 2,
+      "sha": "a5a1634fb0080ee1190a829895bb911e0e477490",
+      "subject": "Android: Fixes #14266: Fix import/export buttons have wrong background after task completes (#14282)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 3,
+      "sha": "fca026f0d9934629c6db02713664f4d894b85110",
+      "subject": "Android: Fixes #15928: Fix menu animations and drag-to-dismiss  (#15971)",
+      "category": "platform-specific",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 4,
+      "sha": "42e645eb70d56ef5245835cd19a2983113142488",
+      "subject": "Mobile: Fixes #13243: Align tag search-input-clear behavior across input methods (#14042)",
+      "category": "event-handling",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 5,
+      "sha": "5abd5803fb4381a55aced9af781e0a0cd18e5816",
+      "subject": "Mobile: Fixes #14722: Fix incorrect sizing of the tag association screen when opening and dismissing the onscreen keyboard (#14772)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 6,
+      "sha": "3b969d7f6526a63b5c5c7af78da7540c60c75cfc",
+      "subject": "Mobile: Fix empty navigation when navigating to settings from the conflicts folder after it was removed (#16197)",
+      "category": "navigation",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 7,
+      "sha": "97fb8d5ec22df7e8de309e9ff8e89f858fc93d69",
+      "subject": "Mobile: Fixes #16312: Improve shadow colors in dark mode (#16326)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 8,
+      "sha": "d4dd8944b6ba980917c7ce196410e64f3a9010ab",
+      "subject": "Android: Fixes #15205: Fix images fail to be resized (#15208)",
+      "category": "platform-specific",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 9,
+      "sha": "bdc1b64f482a41133564c838a3aedf3cb76db2a9",
+      "subject": "Mobile: Fixes #15729: Hide private feature flags (#15730)",
+      "category": "state",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 10,
+      "sha": "7f2e78bee5adc2fa02d83ddd8976ad64835b7307",
+      "subject": "Mobile: Fixes #15071: Fix share error toast cut off on Android 15+ (#15072)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 11,
+      "sha": "8b46ac32fd55ca96bb642d48da775105c924d431",
+      "subject": "Android: Fixes #14548: Accessibility: Fix tab ordering in the note viewer screen (#15166)",
+      "category": "platform-specific",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 12,
+      "sha": "3719e1eee036b0b2164707ec47ef36be95b7f1cc",
+      "subject": "Mobile: Fixes #14152: Fix font-size inconsistency of code block and inline code  (#14463)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 13,
+      "sha": "227dbdedfcb2286f3af40a4a99de34967f8848c5",
+      "subject": "Mobile: Fixes #15892: Prevent the open side menu gesture when in multi selection mode (#16619)",
+      "category": "event-handling",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 14,
+      "sha": "b38613ca22f22bec0c3fa93cf9416aa3f032a802",
+      "subject": "Mobile: Fixes #9938: Fix in-page links don't work if clicked in succession (#14538)",
+      "category": "webview-content",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 15,
+      "sha": "9e836a89849eb29129343b711692d15914167ab4",
+      "subject": "Mobile: Fixes #14771: Show confirmation dialog before closing tags dialog with unsaved changes (#14777)",
+      "category": "state",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 16,
+      "sha": "b099840f976fcda4378e1dd06b24cfd66513616d",
+      "subject": "Mobile: Fixes #14194: Hide the expand / collapse title button when the title is too long (#14203)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 17,
+      "sha": "6f3781f27a12a2c18fd5d520b21f102c63a9875c",
+      "subject": "Mobile: Toolbar editor: Fix toolbar editor dismiss button is rendered outside the dialog on small screens (#13976)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 18,
+      "sha": "7cbaae3847d7e54505965b01c5c842e1c27843b5",
+      "subject": "Mobile: Editor: Fix search/replace UI is partially offscreen on small-screen devices (#13978)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 19,
+      "sha": "eeaed07a53a18dd2b36be7826591788f21331b09",
+      "subject": "Mobile: Fix heading links (#14201)",
+      "category": "navigation",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 20,
+      "sha": "02e5769a65052475dda13e710f7de8a455a034c3",
+      "subject": "Mobile: Fixes #13437: Fix conflicts notebook has low contrast when selected (#15168)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 21,
+      "sha": "adb1367dcc0522620a5f97103f714f5dfd26c36c",
+      "subject": "Android: Fixes #14268: Fix additional space included above keyboard (#14272)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 22,
+      "sha": "8bb852e6390191c3aecd3a10bc649bf666252e97",
+      "subject": "Mobile: Fixes #15265: Fix blank screen being shown when navigating back after tag changes and other edge cases (#16080)",
+      "category": "navigation",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 23,
+      "sha": "623da377db98dbc8576651aa066ef4000fbf2116",
+      "subject": "Mobile: Fixes #15004: Fix back button disabled after navigating away from a deleted notebook (#15028)",
+      "category": "navigation",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 24,
+      "sha": "d97121a63ab0109f9e7ddc3d19780e6225f31e94",
+      "subject": "Mobile: Fixes #14685: Restrict sidebar gestures to notebook list (#14733)",
+      "category": "event-handling",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 25,
+      "sha": "cf9098e6a35206e6e0d81c47031a5d2d5df0a887",
+      "subject": "Mobile: Fixes #14974: Fix editor font setting being ignored in the Rich Text Editor (#14995)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 26,
+      "sha": "3860f44d06d287830c6a8a21cf72ef932d138ec7",
+      "subject": "Mobile: Fixes #14153: Prevent the back button sometimes disappearing when switching between editors (#14164)",
+      "category": "timing",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 27,
+      "sha": "c9aaaa952e36a05a574447d5a476df2b5a5d8b84",
+      "subject": "Mobile: Fixes #14286: Fix openFolder x-callback-url link on Android (#14765)",
+      "category": "navigation",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 28,
+      "sha": "42d4b1798011aef282ef54bc5fc0c61290463e33",
+      "subject": "Mobile: Fixes #15442: Match desktop behaviour for sanitising inline search queries copied from the global search (#15452)",
+      "category": "state",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 29,
+      "sha": "638485376c701b256659771d3a74e341ea6a10ed",
+      "subject": "All: Fixes #14540: Prevent duplicate tags caused by Unicode normalization (#14599)",
+      "category": "state",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 30,
+      "sha": "f16f6ea5ad141ee4ae79cc3cc23d2372868bb321",
+      "subject": "Mobile: Fix log screen auto-scroll loop when toggling errors (#15219)",
+      "category": "timing",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 31,
+      "sha": "52e56deb61ab6b7fac95c7228bf7d73e30c8d84a",
+      "subject": "Mobile: Fixes #13901: Fix auto-derived title being cleared after saving a new note (#15846)",
+      "category": "state",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 32,
+      "sha": "1d4478c28ed6f277b01d3717815da28deaada591",
+      "subject": "Mobile: Fixes #14275: Improve dropdown menu positioning (#14288)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 33,
+      "sha": "4c2c38f43e6b84d148bb65263082168ca109e1b4",
+      "subject": "Android, Web: Fixes #15959: Increase minimum prompt button width (#15966)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 34,
+      "sha": "f7762c403e3dd47d944609699ae4a4dc14a929a2",
+      "subject": "Mobile: Rich Text Editor: Fix extra blank line above nested lists (#14504)",
+      "category": "webview-content",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 35,
+      "sha": "af8eb30844ba7f25c4583b6db3e8d7055dc9db95",
+      "subject": "Mobile: Fixes #15060: Fix shared note not persisted to active notebook (#15064)",
+      "category": "state",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 36,
+      "sha": "b36592577d6c947c0a36cce4578ba149fd6c88df",
+      "subject": "Mobile: Fixes #15923: Prevent scrolling the cursor into view on the markdown editor when unnecessary to do so (#16091)",
+      "category": "webview-content",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 37,
+      "sha": "ea486fbe132ba48ef73e5dcabd362b5a312a8b2d",
+      "subject": "All: Fixes #14543: Fix ++insert++ syntax rendering fix in markdown (#14547)",
+      "category": "webview-content",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 38,
+      "sha": "a180f9151a894f32a696c0cc4939ae2745ec7dca",
+      "subject": "Mobile: Fixes #15915: Add file extension validation to import actions (#15960)",
+      "category": "state",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 39,
+      "sha": "b15d55765af8bfb00fd3618502a33c9ed58fc59c",
+      "subject": "Mobile: Fixes #16597: Avoid overriding the text selection colour (#16618)",
+      "category": "visual",
+      "expectedHubHelp": false
+    },
+    {
+      "rank": 40,
+      "sha": "385a78dc208ab426b2a0b0abb254e7978e77d8c6",
+      "subject": "Android: Fixes #15496: Fix file system sync (#15500)",
+      "category": "platform-specific",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 41,
+      "sha": "2fa45a5a05daa597d52b73fce120e9242a6c6860",
+      "subject": "Mobile: Fixes #15972: New note list design does not include the padding in the touch target to open notes (#15987)",
+      "category": "event-handling",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 42,
+      "sha": "615677cf1846e72d1e6a0f790a240eaf0d1b2abc",
+      "subject": "Mobile: Fixes #13957: Fixed log screen auto-scroll loop during search (#14757)",
+      "category": "timing",
+      "expectedHubHelp": true
+    },
+    {
+      "rank": 43,
+      "sha": "3279485f44ca4134c6ee83097f6837339f2367c7",
+      "subject": "Mobile: Fixes #13081: Rich Text Editor: Fix checklists saved with extra space (#13951)",
+      "category": "webview-content",
+      "expectedHubHelp": false
+    }
+  ]
+}

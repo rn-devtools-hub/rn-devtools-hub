@@ -746,6 +746,74 @@ export const publicInstanceOf = (fiber: FiberLike): Record<string, unknown> | nu
 };
 
 /**
+ * What a press handler receives. Handlers call stopPropagation and
+ * preventDefault on React Native's press events as well as on the web's,
+ * so the stand-in carries them rather than crash the handler.
+ */
+const pressEvent = (): Record<string, unknown> => ({
+  nativeEvent: {},
+  persist: () => {},
+  preventDefault: () => {},
+  stopPropagation: () => {},
+  isDefaultPrevented: () => false,
+  isPropagationStopped: () => false,
+});
+
+/** The DOM element of a host fiber, when it can be clicked like a user would */
+const clickableElementOf = (fiber: FiberLike): Record<string, any> | null => {
+  if (!isHostFiber(fiber)) return null;
+  const node = fiber.stateNode as Record<string, any> | null | undefined;
+  if (!node || typeof node !== "object") return null;
+  return typeof node.click === "function" && typeof node.dispatchEvent === "function" ? node : null;
+};
+
+/**
+ * The DOM element of a host input fiber (react-native-web renders
+ * TextInput as <input> or <textarea>), or null on a native runtime.
+ */
+const domInputOf = (fiber: FiberLike): Record<string, any> | null => {
+  const node = fiber.stateNode as Record<string, any> | null | undefined;
+  if (!node || typeof node !== "object" || typeof node.dispatchEvent !== "function") return null;
+  return /^(INPUT|TEXTAREA)$/.test(String(node.tagName)) ? node : null;
+};
+
+/**
+ * Sets a DOM input's value so React notices. Assigning `.value` directly
+ * updates React's value tracker too, and the change event that follows is
+ * then dropped as a no-op; the prototype's own setter bypasses the tracker,
+ * and the bubbling "input" event is what React's onChange listens for.
+ */
+const setDomInputValue = (element: Record<string, any>, text: string): boolean => {
+  try {
+    let proto = Object.getPrototypeOf(element);
+    let setter: ((value: string) => void) | undefined;
+    while (proto && !setter) {
+      setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      proto = Object.getPrototypeOf(proto);
+    }
+    if (!setter) return false;
+    setter.call(element, text);
+    const view = element.ownerDocument?.defaultView ?? (globalThis as Record<string, any>);
+    element.dispatchEvent(new view.Event("input", { bubbles: true }));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const pressEnter = (element: Record<string, any>): boolean => {
+  try {
+    const view = element.ownerDocument?.defaultView ?? (globalThis as Record<string, any>);
+    const init = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    element.dispatchEvent(new view.KeyboardEvent("keydown", init));
+    element.dispatchEvent(new view.KeyboardEvent("keyup", init));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
  * Calls a method on a native instance and SAYS whether it happened.
  *
  * The previous version returned void and swallowed both the missing
@@ -827,6 +895,8 @@ const measurableInstance = (fiber: FiberLike): Record<string, unknown> | null =>
   if (!candidate || typeof candidate !== "object") return null;
   const node = candidate as Record<string, any>;
   if (typeof node.measureInWindow === "function") return node;
+  // react-native-web: the host node is a DOM element; it measures itself
+  if (isHostFiber(fiber) && typeof node.getBoundingClientRect === "function") return node;
   const publicInstance = node.canonical?.publicInstance;
   if (publicInstance && typeof publicInstance.measureInWindow === "function") {
     return publicInstance as Record<string, unknown>;
@@ -869,10 +939,24 @@ export interface Measurement {
   from: Proximity | null;
 }
 
+/** A DOM element's box in viewport coordinates, which are window points */
+const measureElement = (instance: Record<string, unknown>): Rect | null => {
+  try {
+    const box = (instance.getBoundingClientRect as () => { x: number; y: number; width: number; height: number })
+      .call(instance);
+    return { x: box.x, y: box.y, width: box.width, height: box.height };
+  } catch {
+    return null;
+  }
+};
+
 const measureInstance = (instance: Record<string, unknown> | null): Promise<Rect | null> =>
   new Promise((resolve) => {
     const measure = instance?.measureInWindow;
-    if (typeof measure !== "function") { resolve(null); return; }
+    if (typeof measure !== "function") {
+      resolve(instance && typeof instance.getBoundingClientRect === "function" ? measureElement(instance) : null);
+      return;
+    }
     const timer = setTimeout(() => resolve(null), 400);
     try {
       measure.call(instance, (x: number, y: number, width: number, height: number) => {
@@ -1198,7 +1282,20 @@ export const performAct = async (fiber: FiberLike, request: ActRequest): Promise
     if (!owner) {
       throw new Error(`No ${names[0]} handler found on the element or its ancestors`);
     }
-    owner.handler({ nativeEvent: {}, persist: () => {} });
+    // react-native-web puts onClick on the DOM element and its handler
+    // expects a real event (it calls stopPropagation): click the element,
+    // which is what a finger does in a browser
+    const element = request.action === "tap" ? clickableElementOf(owner.fiber) : null;
+    if (element) {
+      element.click();
+      return {
+        detail: `${owner.prop} invoked by a DOM click`,
+        acted: owner.fiber,
+        from: owner.from,
+        extra: { handler: owner.prop, via: "dom-click" },
+      };
+    }
+    owner.handler(pressEvent());
     return {
       detail: `${owner.prop} invoked`,
       acted: owner.fiber,
@@ -1226,6 +1323,7 @@ export const performAct = async (fiber: FiberLike, request: ActRequest): Promise
 
   if (request.action === "type" || request.action === "clear") {
     const { input, from } = requireTextInput(fiber, request.action);
+    const element = domInputOf(input);
     const props = propsOf(input);
     if (props?.editable === false) {
       throw new Error(`The input ${inputSummary(input)} is not editable (editable={false})`);
@@ -1240,6 +1338,12 @@ export const performAct = async (fiber: FiberLike, request: ActRequest): Promise
     let native = false;
     let js = false;
     const apply = (text: string): void => {
+      // react-native-web: the input is a DOM element whose onChange reads
+      // event.target.value. A React Native style event crashes it, so the
+      // value is set the way a keystroke would and React sees an input.
+      if (element) {
+        if (setDomInputValue(element, text)) { js = true; return; }
+      }
       native = callNative(instance, "setNativeProps", { text }) || native;
       const onChangeText = props?.onChangeText;
       if (typeof onChangeText === "function") { onChangeText(text); js = true; }
@@ -1263,12 +1367,17 @@ export const performAct = async (fiber: FiberLike, request: ActRequest): Promise
       detail: request.action === "clear" ? "cleared" : `typed ${text.length} chars`,
       acted: input,
       from,
-      extra: { via: native && js ? "props+native" : js ? "props" : "native" },
+      extra: { via: element ? "dom-input" : native && js ? "props+native" : js ? "props" : "native" },
     };
   }
 
   if (request.action === "submit") {
     const { input, from } = requireTextInput(fiber, "submit");
+    // react-native-web submits on an Enter keydown from the DOM input
+    const element = domInputOf(input);
+    if (element && pressEnter(element)) {
+      return { detail: "submitted (Enter key)", acted: input, from };
+    }
     const props = propsOf(input);
     const onSubmit = props?.onSubmitEditing;
     if (typeof onSubmit !== "function") {

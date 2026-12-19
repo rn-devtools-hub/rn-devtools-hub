@@ -1,0 +1,819 @@
+{
+  "format": "rn-devtools-bugfix-pilot-candidates",
+  "version": 1,
+  "frozenAt": "2026-12-14T03:41:13Z",
+  "seed": "d637bd06e915b28867d608676cff2d344bfb348753f6f3d9df669b643918dd53",
+  "seedSource": {
+    "beacon": "drand mainnet",
+    "chainHash": "8990e7a9aaed2ffed73dbd7092123d6f289930540d7651336225dc172e51b2ce",
+    "round": 6726288,
+    "emittedAt": "2026-12-14T03:41:00.000Z",
+    "verify": "https://api.drand.sh/public/6726288",
+    "screeningSha256": "86030849d454a6b3f4456f55c76cef2d8e64d178d3eb30fc919e7bc1df0e3d1e",
+    "note": "The screening was hashed before this drand round was fetched. To check: set frozenAt to \"2026-12-13T00:00:00Z\", seed to \"pending\" and seedSource to {}, serialize with JSON.stringify(doc, null, 2) plus a newline, and take its SHA-256: it equals screeningSha256. The seed is the randomness of that round."
+  },
+  "reference": {
+    "repository": "https://github.com/laurent22/joplin",
+    "revision": "d18d26bcc3b02d6fd48a806073e717455b866225",
+    "tag": "android-v3.8.3",
+    "app": "packages/app-mobile"
+  },
+  "platform": {
+    "os": "android",
+    "device": "Android emulator, API 35, Pixel 7 profile",
+    "note": "The protocol's simulator is this emulator. Android is the platform both the maintainer's hardware and CI emulators can run."
+  },
+  "harvest": {
+    "branch": "dev, at the reference revision",
+    "since": "2025-12-01",
+    "paths": "packages/app-mobile",
+    "subject": "first line matching /^(Mobile|All|Android|iOS)[^:]*: *(Fixes|Fixed|Fix) /i",
+    "found": 79
+  },
+  "staticCriteria": [
+    "The fix touches application code only: no native code, dependency or patch change, so one native build of the reference revision serves every bug branch.",
+    "The defect is a defect, observable by using the app, on Android, offline: no account, sync target, plugin download or network content.",
+    "Not reported as specific to some devices."
+  ],
+  "expectedHubHelpRule": "false when the defect is purely visual, or when the fix changes code that runs inside a WebView (editor and note renderer), which is outside the React Native runtime the hub reads; true otherwise. Decided from the commit, never from what the hub shows.",
+  "dynamicCriteria": [
+    "Reverting the fix onto the reference revision applies cleanly.",
+    "A hidden target test fails on the reverted branch and passes with the fix.",
+    "The rest of the regression suite stays green on the reverted branch.",
+    "The defect reproduces on at least 9 of 10 cold launches on the pinned emulator; the rate is recorded."
+  ],
+  "candidates": [
+    {
+      "sha": "227dbdedfcb2286f3af40a4a99de34967f8848c5",
+      "date": "2026-09-20",
+      "subject": "Mobile: Fixes #15892: Prevent the open side menu gesture when in multi selection mode (#16619)",
+      "issue": "15892",
+      "category": "event-handling",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/root.tsx"
+      ]
+    },
+    {
+      "sha": "b15d55765af8bfb00fd3618502a33c9ed58fc59c",
+      "date": "2026-09-20",
+      "subject": "Mobile: Fixes #16597: Avoid overriding the text selection colour (#16618)",
+      "issue": "16597",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/screens/Note/Note.tsx"
+      ]
+    },
+    {
+      "sha": "97fb8d5ec22df7e8de309e9ff8e89f858fc93d69",
+      "date": "2026-08-27",
+      "subject": "Mobile: Fixes #16312: Improve shadow colors in dark mode (#16326)",
+      "issue": "16312",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/BottomDrawer.tsx",
+        "packages/app-mobile/components/global-style.ts",
+        "packages/lib/theme.ts",
+        "packages/lib/themes/light.ts",
+        "packages/lib/themes/type.ts"
+      ]
+    },
+    {
+      "sha": "3b969d7f6526a63b5c5c7af78da7540c60c75cfc",
+      "date": "2026-08-18",
+      "subject": "Mobile: Fix empty navigation when navigating to settings from the conflicts folder after it was removed (#16197)",
+      "issue": null,
+      "category": "navigation",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/utils/appReducer.ts",
+        "packages/app-mobile/utils/buildStartupTasks.ts"
+      ]
+    },
+    {
+      "sha": "b36592577d6c947c0a36cce4578ba149fd6c88df",
+      "date": "2026-08-06",
+      "subject": "Mobile: Fixes #15923: Prevent scrolling the cursor into view on the markdown editor when unnecessary to do so (#16091)",
+      "issue": "15923",
+      "category": "webview-content",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/contentScripts/markdownEditorBundle/useWebViewSetup.ts",
+        "packages/editor/CodeMirror/extensions/searchExtension.ts"
+      ]
+    },
+    {
+      "sha": "8bb852e6390191c3aecd3a10bc649bf666252e97",
+      "date": "2026-07-31",
+      "subject": "Mobile: Fixes #15265: Fix blank screen being shown when navigating back after tag changes and other edge cases (#16080)",
+      "issue": "15265",
+      "category": "navigation",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/utils/appReducer.ts",
+        "packages/app-mobile/utils/types.ts"
+      ]
+    },
+    {
+      "sha": "2fa45a5a05daa597d52b73fce120e9242a6c6860",
+      "date": "2026-07-26",
+      "subject": "Mobile: Fixes #15972: New note list design does not include the padding in the touch target to open notes (#15987)",
+      "issue": "15972",
+      "category": "event-handling",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/NoteItem.tsx"
+      ]
+    },
+    {
+      "sha": "fca026f0d9934629c6db02713664f4d894b85110",
+      "date": "2026-07-18",
+      "subject": "Android: Fixes #15928: Fix menu animations and drag-to-dismiss  (#15971)",
+      "issue": "15928",
+      "category": "platform-specific",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/BottomDrawer.tsx",
+        "packages/app-mobile/components/Modal.tsx",
+        "packages/app-mobile/components/screens/Notes/NewNoteButton.tsx",
+        "packages/app-mobile/utils/focusView.ts",
+        "packages/app-mobile/web/public/index.css"
+      ]
+    },
+    {
+      "sha": "4c2c38f43e6b84d148bb65263082168ca109e1b4",
+      "date": "2026-07-17",
+      "subject": "Android, Web: Fixes #15959: Increase minimum prompt button width (#15966)",
+      "issue": "15959",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/DialogManager/PromptButton.tsx"
+      ]
+    },
+    {
+      "sha": "a180f9151a894f32a696c0cc4939ae2745ec7dca",
+      "date": "2026-07-17",
+      "subject": "Mobile: Fixes #15915: Add file extension validation to import actions (#15960)",
+      "issue": "15915",
+      "category": "state",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/ConfigScreen/ConfigScreen.tsx",
+        "packages/app-mobile/components/screens/ConfigScreen/NoteExportSection/NoteImportButton.tsx"
+      ]
+    },
+    {
+      "sha": "52e56deb61ab6b7fac95c7228bf7d73e30c8d84a",
+      "date": "2026-07-04",
+      "subject": "Mobile: Fixes #13901: Fix auto-derived title being cleared after saving a new note (#15846)",
+      "issue": "13901",
+      "category": "state",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/lib/components/shared/note-screen-shared.ts"
+      ]
+    },
+    {
+      "sha": "bdc1b64f482a41133564c838a3aedf3cb76db2a9",
+      "date": "2026-06-23",
+      "subject": "Mobile: Fixes #15729: Hide private feature flags (#15730)",
+      "issue": "15729",
+      "category": "state",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/ConfigScreen/ConfigScreen.tsx"
+      ]
+    },
+    {
+      "sha": "385a78dc208ab426b2a0b0abb254e7978e77d8c6",
+      "date": "2026-05-21",
+      "subject": "Android: Fixes #15496: Fix file system sync (#15500)",
+      "issue": "15496",
+      "category": "platform-specific",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/utils/fs-driver/fs-driver-rn.ts"
+      ]
+    },
+    {
+      "sha": "42d4b1798011aef282ef54bc5fc0c61290463e33",
+      "date": "2026-05-20",
+      "subject": "Mobile: Fixes #15442: Match desktop behaviour for sanitising inline search queries copied from the global search (#15452)",
+      "issue": "15442",
+      "category": "state",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/Note/Note.tsx",
+        "packages/lib/services/search/SearchEngine.ts"
+      ]
+    },
+    {
+      "sha": "f16f6ea5ad141ee4ae79cc3cc23d2372868bb321",
+      "date": "2026-04-30",
+      "subject": "Mobile: Fix log screen auto-scroll loop when toggling errors (#15219)",
+      "issue": null,
+      "category": "timing",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/LogScreen.tsx"
+      ]
+    },
+    {
+      "sha": "d4dd8944b6ba980917c7ce196410e64f3a9010ab",
+      "date": "2026-04-28",
+      "subject": "Android: Fixes #15205: Fix images fail to be resized (#15208)",
+      "issue": "15205",
+      "category": "platform-specific",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/Note/Note.tsx",
+        "packages/app-mobile/utils/image/resizeImage.ts"
+      ]
+    },
+    {
+      "sha": "8b46ac32fd55ca96bb642d48da775105c924d431",
+      "date": "2026-04-21",
+      "subject": "Android: Fixes #14548: Accessibility: Fix tab ordering in the note viewer screen (#15166)",
+      "issue": "14548",
+      "category": "platform-specific",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/Note/Note.tsx"
+      ]
+    },
+    {
+      "sha": "02e5769a65052475dda13e710f7de8a455a034c3",
+      "date": "2026-04-21",
+      "subject": "Mobile: Fixes #13437: Fix conflicts notebook has low contrast when selected (#15168)",
+      "issue": "13437",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/side-menu-content.tsx",
+        "packages/lib/themes/dark.ts",
+        "packages/lib/themes/light.ts",
+        "packages/lib/themes/type.ts"
+      ]
+    },
+    {
+      "sha": "7f2e78bee5adc2fa02d83ddd8976ad64835b7307",
+      "date": "2026-04-16",
+      "subject": "Mobile: Fixes #15071: Fix share error toast cut off on Android 15+ (#15072)",
+      "issue": "15071",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/root.tsx"
+      ]
+    },
+    {
+      "sha": "af8eb30844ba7f25c4583b6db3e8d7055dc9db95",
+      "date": "2026-04-14",
+      "subject": "Mobile: Fixes #15060: Fix shared note not persisted to active notebook (#15064)",
+      "issue": "15060",
+      "category": "state",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/root.tsx",
+        "packages/lib/components/shared/note-screen-shared.ts"
+      ]
+    },
+    {
+      "sha": "623da377db98dbc8576651aa066ef4000fbf2116",
+      "date": "2026-04-08",
+      "subject": "Mobile: Fixes #15004: Fix back button disabled after navigating away from a deleted notebook (#15028)",
+      "issue": "15004",
+      "category": "navigation",
+      "expectedHubHelp": true,
+      "files": [
+        ".eslintignore",
+        ".gitignore",
+        "packages/app-mobile/utils/appReducer.ts"
+      ]
+    },
+    {
+      "sha": "cf9098e6a35206e6e0d81c47031a5d2d5df0a887",
+      "date": "2026-04-04",
+      "subject": "Mobile: Fixes #14974: Fix editor font setting being ignored in the Rich Text Editor (#14995)",
+      "issue": "14974",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/NoteEditor/RichTextEditor.tsx"
+      ]
+    },
+    {
+      "sha": "9e836a89849eb29129343b711692d15914167ab4",
+      "date": "2026-04-02",
+      "subject": "Mobile: Fixes #14771: Show confirmation dialog before closing tags dialog with unsaved changes (#14777)",
+      "issue": "14771",
+      "category": "state",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/NoteTagsDialog.tsx"
+      ]
+    },
+    {
+      "sha": "638485376c701b256659771d3a74e341ea6a10ed",
+      "date": "2026-03-21",
+      "subject": "All: Fixes #14540: Prevent duplicate tags caused by Unicode normalization (#14599)",
+      "issue": "14540",
+      "category": "state",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-desktop/gui/PromptDialog.tsx",
+        "packages/app-mobile/components/ComboBox.tsx",
+        "packages/app-mobile/components/TagEditor.tsx",
+        "packages/lib/models/Tag.ts"
+      ]
+    },
+    {
+      "sha": "5abd5803fb4381a55aced9af781e0a0cd18e5816",
+      "date": "2026-03-16",
+      "subject": "Mobile: Fixes #14722: Fix incorrect sizing of the tag association screen when opening and dismissing the onscreen keyboard (#14772)",
+      "issue": "14722",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/KeyboardAvoidingView.tsx",
+        "packages/app-mobile/components/Modal.tsx"
+      ]
+    },
+    {
+      "sha": "615677cf1846e72d1e6a0f790a240eaf0d1b2abc",
+      "date": "2026-03-16",
+      "subject": "Mobile: Fixes #13957: Fixed log screen auto-scroll loop during search (#14757)",
+      "issue": "13957",
+      "category": "timing",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/LogScreen.tsx"
+      ]
+    },
+    {
+      "sha": "c9aaaa952e36a05a574447d5a476df2b5a5d8b84",
+      "date": "2026-03-16",
+      "subject": "Mobile: Fixes #14286: Fix openFolder x-callback-url link on Android (#14765)",
+      "issue": "14286",
+      "category": "navigation",
+      "expectedHubHelp": true,
+      "files": [
+        ".eslintignore",
+        ".gitignore",
+        "packages/app-mobile/commands/openItem.ts",
+        "packages/app-mobile/commands/util/goToFolder.ts"
+      ]
+    },
+    {
+      "sha": "d97121a63ab0109f9e7ddc3d19780e6225f31e94",
+      "date": "2026-03-16",
+      "subject": "Mobile: Fixes #14685: Restrict sidebar gestures to notebook list (#14733)",
+      "issue": "14685",
+      "category": "event-handling",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/root.tsx"
+      ]
+    },
+    {
+      "sha": "3719e1eee036b0b2164707ec47ef36be95b7f1cc",
+      "date": "2026-03-11",
+      "subject": "Mobile: Fixes #14152: Fix font-size inconsistency of code block and inline code  (#14463)",
+      "issue": "14152",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/NoteEditor/RichTextEditor.tsx"
+      ]
+    },
+    {
+      "sha": "b38613ca22f22bec0c3fa93cf9416aa3f032a802",
+      "date": "2026-03-07",
+      "subject": "Mobile: Fixes #9938: Fix in-page links don't work if clicked in succession (#14538)",
+      "issue": "9938",
+      "category": "webview-content",
+      "expectedHubHelp": false,
+      "files": [
+        ".eslintignore",
+        ".gitignore",
+        "packages/app-mobile/contentScripts/rendererBundle/contentScript/index.ts"
+      ]
+    },
+    {
+      "sha": "ea486fbe132ba48ef73e5dcabd362b5a312a8b2d",
+      "date": "2026-03-07",
+      "subject": "All: Fixes #14543: Fix ++insert++ syntax rendering fix in markdown (#14547)",
+      "issue": "14543",
+      "category": "webview-content",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-desktop/gui/NoteEditor/NoteBody/CodeMirror/v6/CodeMirror.tsx",
+        "packages/app-mobile/components/NoteEditor/NoteEditor.tsx",
+        "packages/editor/CodeMirror/configFromSettings.ts",
+        "packages/editor/CodeMirror/extensions/markdownHighlightExtension.ts",
+        "packages/editor/CodeMirror/extensions/rendering/addFormattingClasses.ts",
+        "packages/editor/CodeMirror/extensions/rendering/replaceFormatCharacters.ts",
+        "packages/editor/types.ts"
+      ]
+    },
+    {
+      "sha": "f7762c403e3dd47d944609699ae4a4dc14a929a2",
+      "date": "2026-03-05",
+      "subject": "Mobile: Rich Text Editor: Fix extra blank line above nested lists (#14504)",
+      "issue": null,
+      "category": "webview-content",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/editor/ProseMirror/utils/postprocessEditorOutput.ts"
+      ]
+    },
+    {
+      "sha": "b099840f976fcda4378e1dd06b24cfd66513616d",
+      "date": "2026-02-17",
+      "subject": "Mobile: Fixes #14194: Hide the expand / collapse title button when the title is too long (#14203)",
+      "issue": "14194",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        ".eslintignore",
+        ".gitignore",
+        "packages/app-mobile/components/screens/Note/Note.tsx",
+        "packages/app-mobile/components/screens/NoteRevisionViewer.tsx",
+        "packages/app-mobile/components/screens/Notes/TextWrapCalculator.tsx"
+      ]
+    },
+    {
+      "sha": "adb1367dcc0522620a5f97103f714f5dfd26c36c",
+      "date": "2026-02-09",
+      "subject": "Android: Fixes #14268: Fix additional space included above keyboard (#14272)",
+      "issue": "14268",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/app-nav.tsx"
+      ]
+    },
+    {
+      "sha": "a5a1634fb0080ee1190a829895bb911e0e477490",
+      "date": "2026-02-09",
+      "subject": "Android: Fixes #14266: Fix import/export buttons have wrong background after task completes (#14282)",
+      "issue": "14266",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/screens/ConfigScreen/SettingsButton.tsx"
+      ]
+    },
+    {
+      "sha": "1d4478c28ed6f277b01d3717815da28deaada591",
+      "date": "2026-02-09",
+      "subject": "Mobile: Fixes #14275: Improve dropdown menu positioning (#14288)",
+      "issue": "14275",
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/Dropdown.tsx"
+      ]
+    },
+    {
+      "sha": "eeaed07a53a18dd2b36be7826591788f21331b09",
+      "date": "2026-02-04",
+      "subject": "Mobile: Fix heading links (#14201)",
+      "issue": null,
+      "category": "navigation",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/screens/Note/Note.tsx"
+      ]
+    },
+    {
+      "sha": "42e645eb70d56ef5245835cd19a2983113142488",
+      "date": "2026-01-26",
+      "subject": "Mobile: Fixes #13243: Align tag search-input-clear behavior across input methods (#14042)",
+      "issue": "13243",
+      "category": "event-handling",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/ComboBox.tsx"
+      ]
+    },
+    {
+      "sha": "3860f44d06d287830c6a8a21cf72ef932d138ec7",
+      "date": "2026-01-26",
+      "subject": "Mobile: Fixes #14153: Prevent the back button sometimes disappearing when switching between editors (#14164)",
+      "issue": "14153",
+      "category": "timing",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/components/ScreenHeader/index.tsx"
+      ]
+    },
+    {
+      "sha": "7cbaae3847d7e54505965b01c5c842e1c27843b5",
+      "date": "2025-12-24",
+      "subject": "Mobile: Editor: Fix search/replace UI is partially offscreen on small-screen devices (#13978)",
+      "issue": null,
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        ".eslintignore",
+        ".gitignore",
+        "packages/app-mobile/components/NoteEditor/NoteEditor.tsx",
+        "packages/app-mobile/components/screens/Note/Note.tsx",
+        "packages/app-mobile/utils/hooks/useDebounced.ts",
+        "packages/editor/ProseMirror/plugins/searchPlugin.ts"
+      ]
+    },
+    {
+      "sha": "150f6c9a3f9a9473daa35cd6d10790660ce7483b",
+      "date": "2025-12-23",
+      "subject": "Android: Fix `react-native-vector-icons` error when opening a note (#13975)",
+      "issue": null,
+      "category": "platform-specific",
+      "expectedHubHelp": true,
+      "files": [
+        "packages/app-mobile/contentScripts/rendererBundle/utils/useEditPopup.ts",
+        "packages/app-mobile/jest.setup.js"
+      ]
+    },
+    {
+      "sha": "6f3781f27a12a2c18fd5d520b21f102c63a9875c",
+      "date": "2025-12-23",
+      "subject": "Mobile: Toolbar editor: Fix toolbar editor dismiss button is rendered outside the dialog on small screens (#13976)",
+      "issue": null,
+      "category": "visual",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/app-mobile/components/DismissibleDialog.tsx"
+      ]
+    },
+    {
+      "sha": "3279485f44ca4134c6ee83097f6837339f2367c7",
+      "date": "2025-12-18",
+      "subject": "Mobile: Fixes #13081: Rich Text Editor: Fix checklists saved with extra space (#13951)",
+      "issue": "13081",
+      "category": "webview-content",
+      "expectedHubHelp": false,
+      "files": [
+        "packages/editor/ProseMirror/utils/postprocessEditorOutput.ts"
+      ]
+    }
+  ],
+  "excluded": [
+    {
+      "sha": "739bea39a7d8ab1dc987a73b38d2a0f649a40ee0",
+      "date": "2026-11-26",
+      "subject": "Mobile: Fixes #17202: Fix S3 sync on Android (#17203)",
+      "issue": "17202",
+      "reason": "changes native code or dependencies (packages/app-mobile/package.json, yarn.lock), so the bug would need its own native build"
+    },
+    {
+      "sha": "e70e7c30dc823bb4b7fb6b171ab373ab78c04bdb",
+      "date": "2026-11-22",
+      "subject": "Mobile: Fixes #17086: Throttle frame waits to ~5 Hz to improve encryption/decryption performance (#17087)",
+      "issue": "17086",
+      "reason": "performance tuning with no pass or fail state a test can pin, and encryption work needs a sync target"
+    },
+    {
+      "sha": "bad38b7fff0f1899109c0833d45a34b21d7b3603",
+      "date": "2026-10-24",
+      "subject": "Android: Fixes #8099: Fix data share not working after leaving by back button (#16906)",
+      "issue": "8099",
+      "reason": "changes native code or dependencies (packages/app-mobile/android/app/src/main/java/net/cozic/joplin/share/SharePackage.java), so the bug would need its own native build"
+    },
+    {
+      "sha": "c87f694dc7895ed003766fdf0b2a8155d3f41019",
+      "date": "2026-10-11",
+      "subject": "Mobile: Fix issues with modals created via plugins (#16674)",
+      "issue": null,
+      "reason": "needs a third-party plugin installed from the plugin repository"
+    },
+    {
+      "sha": "9e4ca948be6df27ec0064c9c6c94a81e9d22e4c8",
+      "date": "2026-10-06",
+      "subject": "Mobile: Fixes #16589: Upgrade React Native to v0.86, Expo to v57 (#16636)",
+      "issue": "16589",
+      "reason": "changes native code or dependencies (.yarn/patches/expo-npm-57.0.23-a2b19bd138.patch, .yarn/patches/react-native-quick-actions-npm-0.3.13-eb0753e0b7.patch, .yarn/patches/react-native-rsa-native-npm-2.0.5-4664e1ce79.patch, ...), so the bug would need its own native build"
+    },
+    {
+      "sha": "e55856d74c048d700f78d43fb09c73cf7fe432f3",
+      "date": "2026-09-10",
+      "subject": "Mobile: Joplin Cloud login screen: Fix loading indicator is difficult to see in dark mode (#16480)",
+      "issue": null,
+      "reason": "needs a Joplin Cloud connection"
+    },
+    {
+      "sha": "ac2e04204bf7537f24d0505bad32ebc7d46db520",
+      "date": "2026-09-06",
+      "subject": "Mobile: Fixes #15982: Mobile: Tag list design should be consistent with the note list (#16386)",
+      "issue": "15982",
+      "reason": "design change, not a defect"
+    },
+    {
+      "sha": "845dc1640263160ceaa5d764f0aa24238e8087a7",
+      "date": "2026-09-01",
+      "subject": "Android: Fix additional space present below new note menu on some devices (#16361)",
+      "issue": null,
+      "reason": "reported on some devices only, not expected on the pinned emulator"
+    },
+    {
+      "sha": "a23e78825d8d7a4a819ef273cd7f70394b3aaccc",
+      "date": "2026-07-31",
+      "subject": "Mobile: Fix inconsistent button order in profile switcher, tag screen, and deletion confirmation dialogs (#16076)",
+      "issue": null,
+      "reason": "consistency change across several dialogs, not a single defect"
+    },
+    {
+      "sha": "97e00c6f66948f09eb83d5bbb84329a82724b6d2",
+      "date": "2026-07-22",
+      "subject": "Mobile: Fixes #15973: New note list design does not look good in multi select mode (#15990)",
+      "issue": "15973",
+      "reason": "subjective visual design, no objective failure to test"
+    },
+    {
+      "sha": "5de4777ae01695b68260139c413e5d06d9663f43",
+      "date": "2026-07-12",
+      "subject": "Mobile: Fixes #12962: Improve sidebar swipe gestures and reduce the likelihood of gesture navigation conflicts (#15875)",
+      "issue": "12962",
+      "reason": "gesture tuning across the app, not a single defect"
+    },
+    {
+      "sha": "fd6b86dc5ea9d91a0ad4c62b16eac10201393185",
+      "date": "2026-06-12",
+      "subject": "Mobile: Fixes #15483: Disable external embeds on mobile and hide the setting (#15602)",
+      "issue": "15483",
+      "reason": "behaviour change for embedded external content, needs the network"
+    },
+    {
+      "sha": "256eceed78d9a45c38e9c6cb7c5044281bc68a51",
+      "date": "2026-05-24",
+      "subject": "iOS: Fixes #15490: Fix scroll jumps while editing long paragraphs (#15499)",
+      "issue": "15490",
+      "reason": "iOS only; the platform under test is Android"
+    },
+    {
+      "sha": "22ab66d0b0428f22b93c5f8ff4d065d457fe2740",
+      "date": "2026-05-19",
+      "subject": "Mobile: Fixes #15473: Fix long note titles hide \"unpublish\" in the publish notes dialog (#15475)",
+      "issue": "15473",
+      "reason": "needs a note published through Joplin Cloud"
+    },
+    {
+      "sha": "79f465bc62319e335cb61929f3f3b1073dfa3fe1",
+      "date": "2026-05-13",
+      "subject": "iOS: Fixes #15407: Fix JEX import on iOS (#15408)",
+      "issue": "15407",
+      "reason": "iOS only; the platform under test is Android"
+    },
+    {
+      "sha": "cac3f8c337d06a0851e87433189452f96195ddfc",
+      "date": "2026-05-12",
+      "subject": "Mobile: Fix Joplin Cloud login failing when Android kills the app during OAuth (#15111)",
+      "issue": null,
+      "reason": "needs a Joplin Cloud account"
+    },
+    {
+      "sha": "7ac128aa4857c098dcebcb33217c49a741be8320",
+      "date": "2026-05-12",
+      "subject": "iOS: Fixes #15311: Fix plugins fail to start (#15362)",
+      "issue": "15311",
+      "reason": "iOS only; the platform under test is Android"
+    },
+    {
+      "sha": "dec9a5aa82bee72764255a219c080b31ca568a3a",
+      "date": "2026-05-10",
+      "subject": "Mobile: Fixes #15292: Fix gap when side menus are opened in landscape on some devices (#15302)",
+      "issue": "15292",
+      "reason": "reported on some devices only, not expected on the pinned emulator"
+    },
+    {
+      "sha": "570d2cc1f369be0ed27428e10a62df7753433f87",
+      "date": "2026-04-30",
+      "subject": "Mobile: Fix #15104: Truncate verbose decryption error payloads in Status screen (#15112)",
+      "issue": "15104",
+      "reason": "needs encrypted items from a sync target"
+    },
+    {
+      "sha": "738a83c57cba41f519da56e99dc5e8eab5b60cf3",
+      "date": "2026-04-16",
+      "subject": "Mobile: Fixes #14975: Fix E2EE password validation: Upgrade react-native-quick-crypto to v1.0.19 (#15103)",
+      "issue": "14975",
+      "reason": "changes native code or dependencies (packages/app-mobile/ios/Joplin.xcodeproj/project.pbxproj, packages/app-mobile/ios/Podfile.lock, packages/app-mobile/package.json, ...), so the bug would need its own native build"
+    },
+    {
+      "sha": "e794176171bdc10d2944d88fdb5bbf5821ac3111",
+      "date": "2026-04-08",
+      "subject": "Mobile: Fixes #14804: Migrate expo-av to expo-audio (#14847)",
+      "issue": "14804",
+      "reason": "changes native code or dependencies (packages/app-mobile/ios/Podfile.lock, packages/app-mobile/package.json, yarn.lock), so the bug would need its own native build"
+    },
+    {
+      "sha": "c5bcb170e9cfa8da45a986704606169aef50fa21",
+      "date": "2026-04-05",
+      "subject": "Mobile: Fixes #14771: Prevent Note Tags dialog from closing before discard confirmation on web (#14998)",
+      "issue": "14771",
+      "reason": "web only; the platform under test is Android"
+    },
+    {
+      "sha": "575f4235c39b12263f1209ef179b31f63926abcb",
+      "date": "2026-03-21",
+      "subject": "iOS: Fixes #12968: Fix mobile app unable to attach file with special characters in the name (#14736)",
+      "issue": "12968",
+      "reason": "iOS only; the platform under test is Android"
+    },
+    {
+      "sha": "3a9fbc7e67d20cd67e7e044f17c49d02c3e4eca3",
+      "date": "2026-03-16",
+      "subject": "Mobile: Fixes #14727: Fix OneDrive auth code double-encoding on mobile (#14776)",
+      "issue": "14727",
+      "reason": "needs a OneDrive account"
+    },
+    {
+      "sha": "be712df89d1d7c3e7346c8e4d5588bea9e58c7c4",
+      "date": "2026-03-05",
+      "subject": "Mobile: Fixes #14534: Call unmount() in Note.test.tsx tests to suppress act() warnings (#14535)",
+      "issue": "14534",
+      "reason": "touches only tests or documentation"
+    },
+    {
+      "sha": "a43f46fc0137561431d3fecee1f00992db19bcc2",
+      "date": "2026-03-01",
+      "subject": "Mobile: Fixes #11793: uses consistent padding in plugin info dialog (#14466)",
+      "issue": "11793",
+      "reason": "needs a third-party plugin installed from the plugin repository"
+    },
+    {
+      "sha": "b1b96e952900ed74d0f89cc1099241d5b725f363",
+      "date": "2026-02-25",
+      "subject": "Mobile: Fixes #14452: Make the view / edit note button hidden when an editor plugin is visible (#14458)",
+      "issue": "14452",
+      "reason": "needs an editor plugin installed from the plugin repository"
+    },
+    {
+      "sha": "6d50a947dd30a8b3e0bfbb00af9c342f2667d36f",
+      "date": "2026-02-24",
+      "subject": "Mobile: Fixes #14387: Reset undo/redo button state when toggling an editor plugin (#14444)",
+      "issue": "14387",
+      "reason": "needs an editor plugin installed from the plugin repository"
+    },
+    {
+      "sha": "60f76afa54db5c184f3167f40c695aa2132014a6",
+      "date": "2026-02-18",
+      "subject": "Mobile: Fixes #13871: Fix profile data not deleted when removing profiles (#14369)",
+      "issue": "13871",
+      "reason": "not observable by using the app: the defect is data left on disk"
+    },
+    {
+      "sha": "01920338451a2365f1d154ea2791db21ed0b9268",
+      "date": "2026-02-17",
+      "subject": "Mobile: Fixes #14255: Add a reveal in notebook option for notes (#14338)",
+      "issue": "14255",
+      "reason": "new feature, not a defect"
+    },
+    {
+      "sha": "0da94b2f8ed7ff9f8d71bf4f903aafa839cd3d79",
+      "date": "2026-02-09",
+      "subject": "Android: Fixes #14267: Fix titlebar underline missing on some Android devices (#14273)",
+      "issue": "14267",
+      "reason": "reported on some devices only, not expected on the pinned emulator"
+    },
+    {
+      "sha": "1d9864fae786cf8645a9a09e448b665983532947",
+      "date": "2026-02-09",
+      "subject": "Android: Fixes #14265: Opt out of Android 16 predictive back behavior (#14281)",
+      "issue": "14265",
+      "reason": "changes native code or dependencies (packages/app-mobile/android/app/src/main/AndroidManifest.xml), so the bug would need its own native build"
+    },
+    {
+      "sha": "b310bfd0c2d48b5eac30b2efb79aef897e90a238",
+      "date": "2026-01-10",
+      "subject": "iOS: Fixes #14063: Fix icon rendering (#14071)",
+      "issue": "14063",
+      "reason": "changes native code or dependencies (packages/app-mobile/ios/Joplin/Info.plist), so the bug would need its own native build"
+    },
+    {
+      "sha": "f576e116a8929f19ad67e8d6b79110845c306713",
+      "date": "2025-12-24",
+      "subject": "Mobile: Feature flags: Fix \"voice typing\" feature flag (#13981)",
+      "issue": null,
+      "reason": "needs a speech model downloaded from the network"
+    },
+    {
+      "sha": "2798cc60270e5e08e70190055a3c6c074f8daaf5",
+      "date": "2025-12-18",
+      "subject": "Mobile: Fixes #13854: Fix some icons are invisible: Upgrade `react-native-vector-icons` to v12 (#13905)",
+      "issue": "13854",
+      "reason": "changes native code or dependencies (packages/app-mobile/android/app/build.gradle, packages/app-mobile/android/settings.gradle, packages/app-mobile/ios/Joplin.xcodeproj/project.pbxproj, ...), so the bug would need its own native build"
+    },
+    {
+      "sha": "e5e5b342a78511cd210966b5c799113a73d3ecd9",
+      "date": "2025-12-08",
+      "subject": "Mobile: Fixes #13825: Fix incompatible plugins cannot be uninstalled (#13828)",
+      "issue": "13825",
+      "reason": "needs an incompatible third-party plugin installed"
+    }
+  ]
+}

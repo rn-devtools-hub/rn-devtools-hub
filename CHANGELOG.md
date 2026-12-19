@@ -2,6 +2,13 @@
 
 Generated automatically from conventional commits.
 
+## [0.24.0](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.23.0...v0.24.0) (2026-12-19)
+
+### Features
+
+* **benchmark:** freeze the bug-fix pilot's candidate bugs ([5e67c56](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/5e67c5608f5daa1f4953887f13dd185577d2bf69))
+* **web-preview:** run the app in headless Chrome without a native build ([57b1087](https://github.com/rn-devtools-hub/rn-devtools-hub/commit/57b10879d6415ed242756f78325b61bb5bf0a24e))
+
 ## [0.23.0](https://github.com/rn-devtools-hub/rn-devtools-hub/compare/v0.22.0...v0.23.0) (2026-12-14)
 
 ### Features

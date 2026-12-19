@@ -12,6 +12,7 @@
  *   devtools.onCommand(name, handler)         // command from the dashboard
  *   devtools.attachAxios(instance, label)     // instruments an axios instance
  *   devtools.wrapFetch(fetchImpl, label)      // returns an instrumented fetch
+ *   devtools.attachXhr(XMLHttpRequest, label) // instruments XMLHttpRequest (axios on the web)
  *   devtools.attachConsole()                  // forwards console.log/warn/error
  *   devtools.startPerformanceSampler()        // JS lag + uptime
  *   devtools.attachUiAutomation()             // ui.tree/ui.query/ui.act for agents
@@ -30,6 +31,7 @@ import { installPreviews, type PreviewFactory, type PreviewRegistry } from "./pr
 import { captureOrigin } from "./source";
 import { installStateAccess, type StoreAdapter } from "./state";
 import { DevtoolsTransport } from "./transport";
+import { readWebPreview } from "./webPreview";
 import {
   ActionDefinition,
   CommandHandler,
@@ -39,9 +41,20 @@ import {
   truncateForWire,
 } from "./types";
 
+/** "name: value" lines from getAllResponseHeaders, as an object */
+const parseXhrHeaders = (raw: unknown): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  if (typeof raw !== "string") return headers;
+  for (const line of raw.split(/\r?\n/)) {
+    const index = line.indexOf(":");
+    if (index > 0) headers[line.slice(0, index).trim().toLowerCase()] = line.slice(index + 1).trim();
+  }
+  return headers;
+};
+
 /** One wrap attempt on a network client, live or not */
 export interface NetworkWrap {
-  kind: "fetch" | "axios";
+  kind: "fetch" | "axios" | "xhr";
   label: string;
   /** False when the wrap ran before init(): it returned the client unchanged */
   active: boolean;
@@ -165,7 +178,21 @@ class Devtools {
       typeof __DEV__ !== "undefined" ? __DEV__ === true : nodeEnv !== "production";
     if (!development) return;
     if (this.transport) return; // already initialized
+    // Inside the hub's web preview, connect to the hub that opened the
+    // page, under the name it waits for
+    const preview = readWebPreview();
+    if (preview) {
+      options = {
+        ...options,
+        serverUrl: preview.hubUrl,
+        deviceName: preview.deviceName,
+        stableId: preview.stableId,
+      };
+    }
     this.redactKeys = Array.isArray(options.redactKeys) ? options.redactKeys : [];
+    // Lets the hub's web preview know the app brought its own SDK, so it
+    // does not load a second one into the page
+    (globalThis as Record<string, any>).__RN_DEVTOOLS_SDK_ACTIVE__ = true;
     this.transport = new DevtoolsTransport(options);
     this.transport.start();
     this.startedAt = Date.now();
@@ -493,6 +520,90 @@ class Devtools {
   }
 
   // ------------------------------------------------------------------
+  // Network: XMLHttpRequest (axios in a browser, the web preview)
+  // ------------------------------------------------------------------
+  /**
+   * Instruments every request made through this XMLHttpRequest class.
+   * axios uses it in a browser, so the web preview sees an app's API calls
+   * without its axios instance. Requests opened before the call are not
+   * seen; a class is only instrumented once.
+   */
+  attachXhr(xhrClass: unknown, label: string): void {
+    const proto = (xhrClass as { prototype?: Record<string, any> } | undefined)?.prototype;
+    this.wraps.push({ kind: "xhr", label, active: this.enabled && !!proto });
+    if (!this.enabled || !proto || typeof proto.open !== "function" || proto.__rnDevtoolsXhr) return;
+    proto.__rnDevtoolsXhr = true;
+
+    const self = this;
+    const open = proto.open as (...args: unknown[]) => unknown;
+    const setRequestHeader = proto.setRequestHeader as (name: string, value: string) => unknown;
+    const send = proto.send as (body?: unknown) => unknown;
+
+    proto.open = function (this: any, method: unknown, url: unknown, ...rest: unknown[]) {
+      this.__rnDevtools = {
+        method: String(method ?? "GET").toUpperCase(),
+        url: String(url),
+        headers: {} as Record<string, string>,
+      };
+      return open.call(this, method, url, ...rest);
+    };
+
+    proto.setRequestHeader = function (this: any, name: string, value: string) {
+      if (this.__rnDevtools) this.__rnDevtools.headers[name] = value;
+      return setRequestHeader.call(this, name, value);
+    };
+
+    proto.send = function (this: any, body?: unknown) {
+      const request = this.__rnDevtools;
+      if (!request || typeof this.addEventListener !== "function") return send.call(this, body);
+      const requestId = ++self.requestCounter;
+      const start = Date.now();
+      self.emit("network.request", {
+        requestId,
+        source: label,
+        method: request.method,
+        url: request.url,
+        headers: redactHeaders(request.headers, self.redactKeys),
+        ...self.safeBody(typeof body === "string" ? body : body == null ? undefined : "[binary]"),
+        origin: self.origin(),
+      });
+
+      let settled = false;
+      this.addEventListener("load", () => {
+        if (settled) return;
+        settled = true;
+        const type = this.responseType;
+        const responseBody = type === "" || type === "text"
+          ? this.responseText
+          : type === "json" ? this.response : "[binary]";
+        self.emit("network.response", {
+          requestId,
+          source: label,
+          status: this.status,
+          durationMs: Date.now() - start,
+          headers: redactHeaders(parseXhrHeaders(this.getAllResponseHeaders?.()), self.redactKeys),
+          ...self.safeBody(responseBody),
+        });
+      });
+      const failures: Record<string, string> = { error: "Network error", timeout: "Timed out", abort: "Aborted" };
+      for (const event of Object.keys(failures)) {
+        this.addEventListener(event, () => {
+          if (settled) return;
+          settled = true;
+          self.emit("network.error", {
+            requestId,
+            source: label,
+            status: this.status || null,
+            durationMs: Date.now() - start,
+            message: failures[event],
+          });
+        });
+      }
+      return send.call(this, body);
+    };
+  }
+
+  // ------------------------------------------------------------------
   // Console
   // ------------------------------------------------------------------
   attachConsole(): void {
@@ -548,6 +659,46 @@ class Devtools {
         previousHandler?.(error, isFatal);
       });
       this.crashCapture.errors = true;
+    }
+
+    // 1b. In a browser (react-native-web, the hub's web preview) there is
+    // no ErrorUtils: the window reports uncaught errors itself. Resource
+    // load failures also arrive as "error" events, without a message.
+    const page = globalAny.window;
+    if (!this.crashCapture.errors && typeof page?.addEventListener === "function") {
+      page.addEventListener("error", (event: any) => {
+        if (!event?.message && !event?.error) return;
+        try {
+          const error = event.error;
+          this.emit("crash", {
+            kind: "error",
+            message: error instanceof Error ? error.message : String(event.message),
+            stack: error instanceof Error ? error.stack : undefined,
+            isFatal: false,
+          });
+          this.transport?.flush();
+        } catch {
+          // reporting must never make a crash worse
+        }
+      });
+      this.crashCapture.errors = true;
+    }
+    if (!this.crashCapture.rejections && typeof page?.addEventListener === "function" && !globalAny.HermesInternal) {
+      page.addEventListener("unhandledrejection", (event: any) => {
+        try {
+          const reason = event?.reason;
+          this.emit("crash", {
+            kind: "unhandledRejection",
+            message: reason instanceof Error ? reason.message : String(reason),
+            stack: reason instanceof Error ? reason.stack : undefined,
+            isFatal: false,
+          });
+          this.transport?.flush();
+        } catch {
+          // reporting must never make a crash worse
+        }
+      });
+      this.crashCapture.rejections = true;
     }
 
     // 2. Unhandled promise rejections (Hermes API, defensive)

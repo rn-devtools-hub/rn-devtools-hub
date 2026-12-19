@@ -240,6 +240,21 @@ testID matches, or the component and source file together prove strong
 identity. It never edits the original flow or changes an assertion to make a
 regression pass.
 
+### See the app without a build
+
+When there is no simulator, no device or no room for a build,
+`start_web_preview` runs the app from Metro's web bundle in a headless
+browser that plays a phone. It answers with `target: "web:iphone-15"` and
+`appConnected: true`; from there `get_ui_tree`, `query_ui`, `ui_act` and
+`assert` work as on a device, and `screenshot_native`, `tap_native` and
+`swipe_native` take the `web:` target.
+
+It is react-native-web, not the native renderer: trust it for screens,
+copy, navigation and form logic, not for a native-only behaviour. Native
+modules answer with stand-ins; `get_web_preview` lists them in `simulated`,
+and an open `Alert.alert` with its buttons in `alert`. Say which checks ran
+on the web preview when you report, and verify a release on a device.
+
 ### Investigate after the fact
 
 ```

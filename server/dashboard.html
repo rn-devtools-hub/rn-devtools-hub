@@ -809,6 +809,7 @@
         <select id="mirrorSource"><option value="">Detecting...</option></select>
         <button id="mirrorToggle" disabled>Pause</button>
         <button id="mirrorRefresh" style="background:var(--surface-2)">Re-detect</button>
+        <button id="mirrorWebPreview" style="background:var(--surface-2)" title="Run the app in a headless Chrome that plays a phone, from Metro's web build: no simulator, no build">Web preview</button>
         <span class="mono" id="mirrorStatus" style="color:var(--muted)"></span>
       </div>
       <div class="mirror-layout">
@@ -827,7 +828,7 @@
             <button data-mirror-key="recents">Recents</button>
             <button data-mirror-key="menu">Dev menu</button>
           </div>
-          <details class="action-card">
+          <details class="action-card" id="mirrorAdbWifi">
             <summary class="hint" style="cursor:pointer">Control the phone without a cable (adb over Wi-Fi)</summary>
             <div class="hint" style="margin-top:8px; line-height:1.6">
               adb over Wi-Fi enables the mirror with tap and keys without a USB cable.
@@ -2610,9 +2611,18 @@
   };
 
   // Auto-detection priority: the app itself, then Android adb, then simulator
+  // A web preview attached as a device is mirrored by its own browser:
+  // with it selected, a phone plugged in beside it is not what you mean
+  const selectedWebSource = () => {
+    const match = /^s-web-preview-(.+)$/.exec(state.selectedDevice || "");
+    return match ? mirror.sources.find((s) => s.id === `web:${match[1]}`) ?? null : null;
+  };
+
   const pickBestSource = () =>
+    selectedWebSource() ??
     mirror.sources.find((s) => s.kind === "app") ??
     mirror.sources.find((s) => s.kind === "android") ??
+    mirror.sources.find((s) => s.kind === "web") ??
     mirror.sources[0] ?? null;
 
   const stopMirror = async () => {
@@ -2656,6 +2666,11 @@
     if (!source) return;
     $("mirrorSource").value = source.id;
     $("mirrorKeysCard").style.display = source.controllable ? "" : "none";
+    // A web preview has no task switcher and no adb: its menu key reloads
+    const web = source.kind === "web";
+    $("mirrorKeysCard").querySelector('[data-mirror-key="recents"]').style.display = web ? "none" : "";
+    $("mirrorKeysCard").querySelector('[data-mirror-key="menu"]').textContent = web ? "Reload" : "Dev menu";
+    $("mirrorAdbWifi").style.display = web ? "none" : "";
     $("mirrorToggle").textContent = "Pause";
     $("mirrorToggle").disabled = false;
 
@@ -2670,8 +2685,10 @@
       return;
     }
     refreshMirrorFrame();
-    mirror.timer = setInterval(refreshMirrorFrame, 700);
-    $("mirrorStatus").textContent = `${source.label} (~1.4 fps)`;
+    // Web previews keep their latest frame in memory: no capture to wait for
+    const interval = source.frameIntervalMs ?? 700;
+    mirror.timer = setInterval(refreshMirrorFrame, interval);
+    $("mirrorStatus").textContent = `${source.label} (~${(1000 / interval).toFixed(1)} fps)`;
   };
 
   // AUTOMATIC detection + start when the Mirror tab opens
@@ -2692,6 +2709,29 @@
   $("mirrorRefresh").addEventListener("click", async () => {
     await stopMirror();
     mirrorAuto();
+  });
+
+  // Starts (or reuses) the hub's web preview, then shows it
+  $("mirrorWebPreview").addEventListener("click", async () => {
+    $("mirrorStatus").textContent = "Starting the web preview...";
+    $("mirrorWebPreview").disabled = true;
+    try {
+      const response = await fetch(`/mirror/web-preview?token=${encodeURIComponent(hubToken)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? response.status);
+      await stopMirror();
+      await detectMirrorSources();
+      const source = mirror.sources.find((s) => s.id === data.target);
+      if (source) await startMirror(source);
+    } catch (error) {
+      $("mirrorStatus").textContent = `Web preview: ${error.message}`;
+    } finally {
+      $("mirrorWebPreview").disabled = false;
+    }
   });
 
   $("mirrorSource").addEventListener("change", () => {
@@ -2797,6 +2837,9 @@
     const source = currentMirrorSource();
     if (!source?.controllable) return;
     e.preventDefault();
+    // preventDefault also cancels the focus a click gives: without it the
+    // image never received the keys the hint says to type
+    $("mirrorImage").focus({ preventScroll: true });
     $("mirrorImage").setPointerCapture(e.pointerId);
     dragStart = { ...toDeviceCoords(e, source), clientX: e.clientX, clientY: e.clientY, at: Date.now() };
   });
@@ -2882,7 +2925,7 @@
     button.addEventListener("click", async () => {
       const source = currentMirrorSource();
       if (!source?.controllable) {
-        $("mirrorStatus").textContent = "Keys available on Android (adb) only";
+        $("mirrorStatus").textContent = "Keys available on Android (adb) and web previews only";
         return;
       }
       await fetch(`/mirror/input?token=${encodeURIComponent(hubToken)}`, {
